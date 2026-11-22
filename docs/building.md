@@ -36,10 +36,13 @@ This reads your ISO (never changes it) and writes its files to `assets\game_root
 ## 5a. The code generator
 
 sa2-nx's `rexglue` and this tree's are the same code (the one tt-nx change in `sdk/` is not in the code generator).
-If you built it in sa2-nx, use that one and skip this. Otherwise build it here (10 to 30 minutes):
+If you built it in sa2-nx, use that one and skip this. Otherwise build it here (10 to 30 minutes).
+`-march=x86-64-v2` is required: the SDK uses SSSE3 instructions, and without it clang stops in `memory.cpp` with
+"always_inline function '_mm_shuffle_epi8' requires target feature 'ssse3'" (sa2-nx's prompt names the flag; its
+`docs/building.md` command leaves it out).
 
 ```powershell
-powershell -File tools\win\run.ps1 out\host_configure.log "cmake -S sdk -B out/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
+powershell -File tools\win\run.ps1 out\host_configure.log "cmake -S sdk -B out/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-march=x86-64-v2 -DCMAKE_CXX_FLAGS=-march=x86-64-v2"
 ```
 ```powershell
 powershell -File tools\win\run.ps1 out\host_build.log "cmake --build out/host --target rexglue"
