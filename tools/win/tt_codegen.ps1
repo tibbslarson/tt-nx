@@ -30,6 +30,9 @@ Push-Location $app
 try {
     # sa2-nx's setting: lets the generator follow jump tables up to 1024 entries.
     $env:REX_MAX_JUMP_TABLE_ENTRIES = '1024'
+    # The loaded (decrypted, decompressed) image, for the step-6 tools that read the game's code bytes
+    # (tools\d3d_match.py, tools\crt_signatures.py). Never committed: out\ is ignored by git.
+    $env:REXGLUE_DUMP_IMAGE = Join-Path $root 'out\default_image.bin'
     & $env:ComSpec /c "`"$Rexglue`" codegen tabletennis_manifest.toml > `"$log`" 2>&1"
     $code = $LASTEXITCODE
 } finally { Pop-Location }

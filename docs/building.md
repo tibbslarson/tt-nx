@@ -87,6 +87,26 @@ settings in `out\pc\tabletennis.toml`.
 It finds `assets\game_root` by itself. Compare with the PC recomp you already have: intro, menus, a full match.
 If it crashes, look for the log files next to the program (in `out\pc`, usually a `logs` folder) and send them.
 
+## 6. Find the game's Direct3D (first pass)
+
+Renut, the new renderer, plugs into about twenty of the game's Direct3D functions. The game has no names for them,
+so the first job is to find where its Direct3D sits and which functions to name first.
+
+```powershell
+python tools\tt_d3d_survey.py
+```
+
+It reads `default.xex`'s header and the generated code (nothing is changed) and writes `out\tt_d3d_survey.txt`:
+
+1. the Direct3D (D3D9) and XDK versions the game was built with;
+2. the functions that call the kernel's video functions (`Vd*`, which only Direct3D calls; `VdSwap`'s caller is
+   `D3DDevice_Swap`);
+3. the functions that touch GPU registers directly (the ring's `KickOff` is one);
+4. a first guess at Direct3D's address range, and the functions in it that the game calls (its API surface).
+
+The report holds addresses and counts only, no game code, so it can be shared. The guessed range can be changed with
+`--lo 0x82... --hi 0x82...`.
+
 ## Known gaps (on purpose, for now)
 
 These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the
