@@ -107,6 +107,22 @@ It reads `default.xex`'s header and the generated code (nothing is changed) and 
 The report holds addresses and counts only, no game code, so it can be shared. The guessed range can be changed with
 `--lo 0x82... --hi 0x82...`.
 
+## 6b. The census run (checks the Direct3D names)
+
+```powershell
+powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=ON"
+```
+```powershell
+powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
+```
+```powershell
+.\out\pc\tabletennis.exe
+```
+
+Only two files are added and the program is relinked, so this build is quick. Play through the menus and one match,
+then quit the game normally. `out\tt_d3d_census.csv` holds the counts (docs/tt-d3d-notes.md says what to look for).
+To go back to the normal build, run the first two lines again with `-DTT_D3D_CENSUS=OFF`.
+
 ## Known gaps (on purpose, for now)
 
 These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the

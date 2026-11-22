@@ -46,6 +46,24 @@ set(TT_SOURCES
     src/tt_xam_hooks.cpp
 )
 
+# Step 6's census build (diagnostic only): every function of Direct3D's block counts its calls and the counts go to
+# out/tt_d3d_census.csv while the game runs (src/tt_d3d_census.cpp). Turn it on in the normal build folder
+# (cmake -S app -B out/pc -DTT_D3D_CENSUS=ON): only two files are added and the program relinked, nothing else is
+# recompiled. -DTT_D3D_CENSUS=OFF goes back.
+option(TT_D3D_CENSUS "Count the calls of every Direct3D function (step 6 diagnostic)" OFF)
+if(TT_D3D_CENSUS)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(TT_CENSUS_HOOKS "${CMAKE_CURRENT_BINARY_DIR}/tt_d3d_census_hooks.cpp")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tt_d3d_census_gen.py"
+                --gen "${CMAKE_CURRENT_SOURCE_DIR}/generated/default" --out "${TT_CENSUS_HOOKS}"
+        RESULT_VARIABLE TT_CENSUS_RESULT)
+    if(NOT TT_CENSUS_RESULT EQUAL 0)
+        message(FATAL_ERROR "tools/tt_d3d_census_gen.py failed")
+    endif()
+    list(APPEND TT_SOURCES src/tt_d3d_census.cpp "${TT_CENSUS_HOOKS}")
+endif()
+
 if(WIN32)
     add_executable(tabletennis WIN32 ${TT_SOURCES})
 else()
