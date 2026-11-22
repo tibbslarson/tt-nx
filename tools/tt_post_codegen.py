@@ -44,11 +44,14 @@ def main():
     if MARKER_BEGIN in text:
         print(f"tt_post_codegen: hooks already in {pch.name}, nothing to do")
         return
-    missing = [name for name in HOOKS if f"__imp__{name}" not in text]
+    # sa2-nx's SDK declares the imports in tabletennis_funcs*.h (DECLARE_REX_FUNC), not in the pch: look in every
+    # generated header and source. A name the game does not import at all is only a note.
+    generated = "".join(path.read_text(encoding="utf-8", errors="replace")
+                        for path in sorted(args.gen.glob("*.h")) + sorted(args.gen.glob("*.cpp")))
+    missing = [name for name in HOOKS if f"__imp__{name}" not in generated]
     if missing:
-        # Not an error: the pch may declare imports elsewhere. Say so, so a missing hook is not a silent surprise.
-        print("tt_post_codegen: note: the pch does not name " + ", ".join(missing) +
-              "; check that the game still calls them through __imp__ names")
+        print("tt_post_codegen: note: the generated code never calls " + ", ".join(missing) +
+              "; those hooks have nothing to redirect")
     newline = "\r\n" if "\r\n" in text else "\n"
     if not text.endswith(("\n", "\r\n")):
         text += newline
