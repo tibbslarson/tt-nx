@@ -99,13 +99,14 @@ def main():
         if not mmio:
             print('  (none found)')
 
-        anchors = sorted(set(vd) | set(mmio))
+        # Only the Vd* callers place the range: other hardware code (audio, XMA) touches registers too.
+        anchors = sorted(vd)
         if a.lo and a.hi:
             lo, hi = int(a.lo, 16), int(a.hi, 16)
             how = 'given on the command line'
         elif anchors:
             lo, hi = anchors[0] & ~0xFFFF, (anchors[-1] + 0x10000) & ~0xFFFF
-            how = 'from the Vd* and MMIO functions, rounded out to 64 KB: a first guess, --lo/--hi to change it'
+            how = 'from the Vd* functions, rounded out to 64 KB: a first guess, --lo/--hi to change it'
         else:
             lo = hi = 0
             how = 'no anchors found'
@@ -120,6 +121,16 @@ def main():
                 outside = [c for c in callers.get(x, []) if not lo <= c < hi]
                 if outside:
                     entries.append((x, outside))
+            print('  Around each end of the range (a library block has its callers inside, game code outside):')
+            for edge in (lo, hi):
+                i = next((k for k, x in enumerate(addrs) if x >= edge), len(addrs))
+                for x in addrs[max(0, i - 15):i + 15]:
+                    cs = callers.get(x, [])
+                    n_in = sum(1 for c in cs if lo <= c < hi)
+                    imports = sorted({c[7:] for c in funcs[x]['calls'] if c.startswith('__imp__')})
+                    print(f'    sub_{x:08X} {"IN " if lo <= x < hi else "out"}  callers in {n_in:3d} out '
+                          f'{len(cs) - n_in:3d}  lines {funcs[x]["lines"]:5d}  {",".join(imports)[:60]}')
+                print('    ---')
             print(f'  {len(entries)} of them are called from outside the range (the API surface the game uses),'
                   f' most called first:')
             for x, outside in sorted(entries, key=lambda e: -len(e[1])):
