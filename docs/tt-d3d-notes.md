@@ -73,6 +73,19 @@ textures need another lifetime rule than Renut's D3DResource_Destroy hook).
 - **The game's own renderer** presents with its own function (`8214FC90`: Resolve twice, SynchronizeToPresentationInterval,
   Swap), not with D3DDevice_Present.
 
+## The device layout (step 6e)
+
+`app/src/tt_d3d_layout.h` has every offset with the function it was read from, N&B's value and a confidence. In short:
+
+- **Same as N&B:** the whole constants block at `0x480` (texture and vertex fetch constants, shader float and bool
+  constants), the order and sizes of the register packets, the sampler-state call table at `0x3B8`.
+- **Moved:** the ring pointer and limit are at `+0` / `+8` (N&B `0x30` / `0x34`), the dirty masks at `+16`, the
+  render-state call tables start at `0x60` with 97 states (N&B 101). The fence and thread block is 512 bytes earlier
+  than N&B's, the register packets 1088 bytes later (they come after it), the bound objects about 100 bytes later.
+- **Different shape:** streams are `{offset, buffer}` pairs, resources have a 12-byte header (fence at `+4`), shaders
+  have no containers, and the device is `0x5080` bytes (N&B `0x5E00`).
+- **Not found yet:** the predication mask, BeginVertices' ring end, the swap count and the swap / present fence tags.
+
 ## The census run of 2026-11-22
 
 175 s of menus and one match: 7721 frames at the Swap candidate (44 FPS on the 680M), 459 of the 949 hooked functions
