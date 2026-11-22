@@ -1,0 +1,25 @@
+# ReXGlue recompilation manifest for Rockstar Games presents Table Tennis (Xbox 360, title 545407DF, default.xex).
+#
+# Based on Table-Tennis-Rockstar-PC's project/tabletennis_manifest.toml (MIT, davidptrssvea). The project name stays
+# "tabletennis" so the generated names match theirs: generated/default/tabletennis_{init,pch}.h,
+# tabletennis_recomp.N.cpp and the CMake targets tabletennis_recomp / tabletennis_codegen.
+#
+# Run tools\win\tt_codegen.ps1: it calls `rexglue codegen tabletennis_manifest.toml`, then tools/tt_post_codegen.py.
+
+[project]
+name = "tabletennis"
+sdk_version = "0.10.0"
+# Your own disc, extracted by tools/extract_iso.py into assets/game_root (default.xex at its root).
+# Nothing from the game is part of this repository.
+game_root = "../assets/game_root"
+
+[entrypoint]
+file_path = "../assets/game_root/default.xex"
+out_directory_path = "generated/default"
+# overrides.toml       code the automatic function discovery misses, each with its evidence
+# codegen_flavor.toml  empty for now: the plain ("classic") code generator output
+includes = ["overrides.toml", "codegen_flavor.toml"]
+
+[entrypoint.functions]
+# From the PC recomp's manifest: an uncalled tail helper ending with blr at 0x8245FDCC.
+0x8245FD08 = { size = 200 }

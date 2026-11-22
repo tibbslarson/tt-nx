@@ -1,0 +1,69 @@
+// Rockstar Games presents Table Tennis: the ReXGlue application (window, paths, startup settings).
+//
+// Structure from sa2-nx (app/src/sa2_app.h, GPL-3.0); the game settings come from Table-Tennis-Rockstar-PC
+// (src/main.cpp and src/tabletennis_app.h, MIT, davidptrssvea).
+
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <string_view>
+#include <system_error>
+
+#include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/logging.h>
+#include <rex/rex_app.h>
+
+class TtApp : public rex::ReXApp {
+ public:
+  using rex::ReXApp::ReXApp;
+
+  static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
+    return std::unique_ptr<TtApp>(new TtApp(ctx, "tabletennis", PPCImageConfig));
+  }
+
+  void OnPostInitLogging() override {
+    // The runtime defaults to no GPU plugin: select ReXGlue's Xenos emulation unless the config or command line
+    // chose something else.
+    if (!rex::cvar::HasNonDefaultValue("gpu_plugin")) {
+      rex::cvar::SetFlagByName("gpu_plugin", "xenos");
+    }
+    // The PC recomp runs Table Tennis with these two (its EarlyInit in src/main.cpp): the game reads near address 0,
+    // and some of its fetch constants are ones the emulated GPU would otherwise refuse.
+    if (!rex::cvar::HasNonDefaultValue("protect_zero")) {
+      rex::cvar::SetFlagByName("protect_zero", "false");
+    }
+    if (!rex::cvar::HasNonDefaultValue("gpu_allow_invalid_fetch_constants")) {
+      rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
+    }
+  }
+
+  // Without --game_data_root: a game_root/ folder next to the executable (on the Switch: sdmc:/switch/tt-nx/game_root,
+  // or its game_root.nxpack), and in a PC build tree the repository's assets/game_root. An explicit path always wins.
+  void OnConfigurePaths(rex::PathConfig& paths) override {
+    if (!paths.game_data_root.empty()) {
+      return;
+    }
+    std::error_code ec;
+    const auto folder = rex::filesystem::GetExecutableFolder();
+    if (folder.empty()) {
+      return;
+    }
+    for (auto candidate = folder; !candidate.empty(); candidate = candidate.parent_path()) {
+      for (const auto& sub : {std::filesystem::path("game_root"), std::filesystem::path("assets") / "game_root"}) {
+        auto pack = candidate / sub;
+        pack += ".nxpack";
+        if (std::filesystem::is_regular_file(candidate / sub / "default.xex", ec) ||
+            std::filesystem::is_regular_file(pack, ec)) {
+          paths.game_data_root = candidate / sub;
+          REXLOG_INFO("tt-nx: game files at {}", paths.game_data_root.string());
+          return;
+        }
+      }
+      if (candidate == candidate.parent_path()) {
+        break;
+      }
+    }
+  }
+};

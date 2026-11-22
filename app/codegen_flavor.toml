@@ -1,0 +1,2 @@
+# Codegen flavour: empty = the code generator's plain output. sa2-nx's speed options (its app/perf_overrides.toml)
+# can go here later, once the game runs correctly; each one must be checked against the plain build.

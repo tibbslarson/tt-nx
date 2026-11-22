@@ -1,0 +1,79 @@
+# Rockstar Games presents Table Tennis (Xbox 360): static recompilation host application.
+#
+# The game code is not in this repository: run the code generator first (tools\win\tt_codegen.ps1), which writes
+# generated/ from your own default.xex together with the CMake glue (generated/rexglue.cmake, made by `rexglue codegen`).
+#
+# Windows PC (steps 4-5 of the plan), from the repository root inside tools\win\env.ps1:
+#   cmake --preset win-pc -S app
+#   cmake --build out/pc
+# Nintendo Switch (step 9) comes later, with sa2-nx's toolchain file tools/switch/cmake/switch-devkitA64.cmake.
+#
+# Structure from sa2-nx (app/CMakeLists.txt), cut down to the emulated-GPU build.
+
+cmake_minimum_required(VERSION 3.25)
+project(tabletennis LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# sa2-nx: devkitA64 GCC's AArch64 early register allocation pass miscompiled guest code (Peggle 2, SA2); every
+# sa2-nx-family port builds the console code with it off. Set before the SDK is added so its libraries get it too.
+if(REXGLUE_PLATFORM_SWITCH)
+    add_compile_options(-mearly-ra=none)
+    add_link_options(-mearly-ra=none)
+endif()
+
+# The SDK (sa2-nx's ReXGlue v0.10.0 fork with the Switch layer) is built from source in this repository.
+set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../sdk" CACHE PATH "Path to the ReXGlue SDK source tree")
+
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/rexglue.cmake")
+    message(FATAL_ERROR "app/generated/rexglue.cmake is missing: run tools\\win\\tt_codegen.ps1 first")
+endif()
+include(generated/rexglue.cmake)
+
+# The PC build re-runs the generator by itself when an input changes (manifest, a toml, the xex, the generator). That
+# rewrites app/generated, so the post-codegen step is appended to the same command; otherwise the hooks it adds to the
+# generated pch would silently disappear. The Switch cross build has no generator target.
+if(TARGET tabletennis_codegen)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp" APPEND
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tt_post_codegen.py")
+endif()
+
+set(TT_SOURCES
+    src/main.cpp
+    # XAM sign-in hooks from the PC recomp: offline profile for player 1, no Xbox Live sign-in screen.
+    src/tt_xam_hooks.cpp
+)
+
+if(WIN32)
+    add_executable(tabletennis WIN32 ${TT_SOURCES})
+else()
+    add_executable(tabletennis ${TT_SOURCES})
+endif()
+
+# Link the SDK. For now the game draws with ReXGlue's Xenos GPU emulation; Renut's renderer replaces it in step 7.
+rexglue_setup_target(tabletennis GPU_PLUGINS xenos)
+# An emulator (Ryujinx) starts NROs without argv[0]: the SDK then uses the NRO's usual place on the SD card.
+if(REXGLUE_PLATFORM_SWITCH AND TARGET rexcore)
+    target_compile_definitions(rexcore PRIVATE REX_SWITCH_FALLBACK_EXE="/switch/tt-nx/tabletennis.nro")
+endif()
+
+target_include_directories(tabletennis PRIVATE src)
+
+if(NOT REXGLUE_PLATFORM_SWITCH)
+    add_custom_command(TARGET tabletennis POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tabletennis.toml
+                -DDST=$<TARGET_FILE_DIR:tabletennis>/tabletennis.toml
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_missing.cmake"
+        VERBATIM)
+endif()
+
+# The guest's floating point: no fused multiply-adds the guest did not write (sa2-nx docs/porting-guide.md, 14).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target tabletennis tabletennis_recomp)
+        if(TARGET ${target})
+            target_compile_options(${target} PRIVATE -ffp-contract=off -fno-strict-aliasing)
+        endif()
+    endforeach()
+endif()

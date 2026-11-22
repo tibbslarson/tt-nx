@@ -1,0 +1,14 @@
+# Settings read at startup (ReXGlue cvars). The PC build copies this file next to the executable when there is none
+# there yet; edit that copy. Any cvar can also be given on the command line (--name=value).
+
+# GPU: for now ReXGlue's emulated Xenos GPU (D3D12 on Windows). Renut's native renderer comes in step 7.
+gpu_plugin = "xenos"
+
+log_level = "info"
+
+# Set by the PC recomp for this game (Table-Tennis-Rockstar-PC, src/main.cpp); also the defaults in src/tt_app.h.
+protect_zero = false
+gpu_allow_invalid_fetch_constants = true
+
+audio_mute = false
+window_start_minimized = false
