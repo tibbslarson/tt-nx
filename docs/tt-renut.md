@@ -30,7 +30,7 @@ The keys sa2-nx named `sa2_renut_*`, `sa2_renderer` and `sa2_vsync_relaxed` are 
 | 7c | Renut, plume, the translator and ImGui in the build, behind `TT_RENUT_RENDERER` | sources in; first PC build in 7f |
 | 7d | Renut's device and resource layouts from `tt_d3d_layout.h` | done in `d3d/d3d.h` and the renderer's reads |
 | 7e | The hooks at Table Tennis's addresses | done: 21 hooks, below; compiles (syntax check in the cloud), not yet run |
-| 7f | First light on the PC, then pacing | first light 2026-11-24: D3D12 on the 680M, a steady 60 fps (38-44 with Xenos), HUD and menus drawn; 3D models missing, fixed by the stream fetch constants (below), to check |
+| 7f | First light on the PC, then pacing | first light 2026-11-24: D3D12 on the 680M, a steady 60 fps (38-44 with Xenos), HUD and menus drawn; 3D models fixed by the stream fetch constants (below): the user saw no issues, steady 60 fps, GPU about 8.7 ms a frame in a match |
 
 ## First light (7f)
 
