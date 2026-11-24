@@ -607,19 +607,54 @@ thread_local bool t_tiling_clear = false;
 // Tile rects BeginTiling keeps (13000 to the tile origins at 13240).
 constexpr u32 kMaxTiles = 15;
 
+// The streams' vertex fetch constants, as Table Tennis's draw-time flush (sub_82363C00) makes them in
+// sub_82362980. Its SetStreamSource (sub_82356118) keeps only {offset, buffer} and the stride and marks the streams
+// dirty (bit 0x400 of the word at +52); the later XDKs Renut was written for (N&B, SA2) write the fetch constant at
+// SetStreamSource. The flush runs inside the game's draws, which Renut replaces, so the hooks make the constants
+// here: without them the 3D models' draws fetched stale constants and drew nothing (first light, 7f).
+// For each stream up to the declaration's last (+12): word 0 the vertex buffer's address (+0x0C) plus the offset as
+// a GPU address, word 1 the buffer's size word (+0x10) less the offset with bits 28-29 set to 1. Stream n's constant
+// is VertexFetch[17 - n] (device +1912 - 8n).
+void TtStreamFetchConstants(u32 device) {
+  native::Device d = native::DeviceAt(device);
+  const u32 declaration = d.W(d3d::kDeviceOffsetVertexDeclaration);
+  if (!declaration)
+    return;
+  const u32 streams = std::min<u32>(LoadU32(declaration + 12) + 1, d3d::kMaxStreams);
+  for (u32 stream = 0; stream < streams; ++stream) {
+    const u32 vb = d.W(d3d::kDeviceOffsetStreamSources + stream * d3d::kStreamSourceStride + 4);
+    if (!vb)
+      continue;
+    const u32 offset = d.W(d3d::kDeviceOffsetStreamSources + stream * d3d::kStreamSourceStride);
+    const u32 address = LoadU32(vb + 0x0C) + offset;
+    const u32 size = LoadU32(vb + 0x10) - offset;
+    const u32 at = native::off::VertexFetch + d3d::StreamFetchIndex(stream) * 8;
+    d.SetW(at, d3d::CpuToGpuAddress(address));
+    d.SetW(at + 4, (size & ~0x30000000u) | 0x10000000u);
+  }
+}
+
+// void D3DDevice_DrawVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT StartVertex, UINT VertexCount) [sub_823578F0;
+// N&B 0x8222C7A0]: StartVertex through VGT_INDX_OFFSET (+11540), auto-indexed. One caller (sub_82484268).
+void TtDrawVertices_hook(u32 device, u32 primitive, u32 start_vertex, u32 vertex_count) {
+  if (Active())
+    TtStreamFetchConstants(device);
+  D3DDevice_DrawVertices_hook(device, primitive, start_vertex, vertex_count);
+}
+
 // void D3DDevice_DrawIndexedVertices(D3DDevice*, D3DPRIMITIVETYPE, INT BaseVertexIndex, UINT StartIndex,
 //     UINT IndexCount) [sub_82357B30; N&B 0x826567C8]: Table Tennis's ignores BaseVertexIndex and StartIndex (it sets
 // VGT_INDX_OFFSET, +11540, to 0 and starts at the index buffer's address; its callers pass 0 for both).
 void TtDrawIndexedVertices_hook(u32 device, u32 primitive, u32 /*base_vertex*/, u32 /*start_index*/,
                                 u32 index_count) {
+  if (Active())
+    TtStreamFetchConstants(device);
   D3DDevice_DrawIndexedVertices_hook(device, primitive, 0, 0, index_count);
 }
 
 }  // namespace
 
-// void D3DDevice_DrawVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT StartVertex, UINT VertexCount) [sub_823578F0;
-// N&B 0x8222C7A0]: StartVertex through VGT_INDX_OFFSET (+11540), auto-indexed. One caller (sub_82484268).
-BANJO_RENUT_HOOK(sub_823578F0, D3DDevice_DrawVertices_hook);
+BANJO_RENUT_HOOK(sub_823578F0, TtDrawVertices_hook);
 BANJO_RENUT_HOOK(sub_82357B30, TtDrawIndexedVertices_hook);
 // void *D3DDevice_BeginVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT VertexCount, UINT VertexStreamZeroStride)
 // [sub_82357630; N&B 0x8222CC50]: the game's quads and sprites (about 200 a frame); its callers end inline with

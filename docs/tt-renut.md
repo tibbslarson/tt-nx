@@ -30,7 +30,17 @@ The keys sa2-nx named `sa2_renut_*`, `sa2_renderer` and `sa2_vsync_relaxed` are 
 | 7c | Renut, plume, the translator and ImGui in the build, behind `TT_RENUT_RENDERER` | sources in; first PC build in 7f |
 | 7d | Renut's device and resource layouts from `tt_d3d_layout.h` | done in `d3d/d3d.h` and the renderer's reads |
 | 7e | The hooks at Table Tennis's addresses | done: 21 hooks, below; compiles (syntax check in the cloud), not yet run |
-| 7f | First light on the PC, then pacing | next (docs/building.md, 7f) |
+| 7f | First light on the PC, then pacing | first light 2026-11-24: D3D12 on the 680M, a steady 60 fps (38-44 with Xenos), HUD and menus drawn; 3D models missing, fixed by the stream fetch constants (below), to check |
+
+## First light (7f)
+
+- The game runs at a steady 60 fps on the A6 with `--tt_renderer=renut` (GPU about 6 ms a frame).
+- The HUD, menus and flares (BeginVertices) drew, but no 3D model did. Table Tennis's SetStreamSource
+  (`sub_82356118`) keeps only `{offset, buffer}` and the stride; the vertex fetch constants are made at draw time by the
+  flush (`sub_82363C00` -> `sub_82362980`) inside the game's draws, which Renut replaces. The draw hooks now make them
+  (`TtStreamFetchConstants` in `hooks/draw.cpp`).
+- The resolve trace showed the frame's chain working: three 1280x256 tiles at 4x MSAA, resolved per tile, one
+  full-screen draw to the back buffer, resolved to the front buffer.
 
 ## The hooks (7e)
 
