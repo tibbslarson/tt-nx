@@ -9,8 +9,12 @@
 #include <mutex>
 
 // Counter 0 of the console profiler: presented frames, which the Status Monitor overlay's FPS (SaltyNX) and the
-// profiler's "game N fps" are made from (sdk/src/ui/switch_perf.cpp; a stub on the PC, me_pc_stubs.cpp).
+// profiler's "game N fps" are made from (sdk/src/ui/switch_perf.cpp). tt-nx: the Switch build's only (sa2-nx's PC build
+// had a stub, me_pc_stubs.cpp; tt-nx has none).
+#include <rex/platform.h>
+#if REX_PLATFORM_SWITCH
 extern "C" void RexSwitchPerfCount(unsigned id);
+#endif
 
 #include "profiler/profiler.h"                      // the on-screen profiler's GPU, present and render thread rows
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // the [renut] report and its in-run A/B
@@ -99,7 +103,9 @@ void OnRenderThreadFrame(double busy_ms) {
   banjo::profiler::RecordHostPresent();
   // Package 27c: the presented frame for the console's FPS. Only banjo-nx's own renderer (and the SDK's) counted
   // them, so with Renut's renderer the Status Monitor kept an old value (19.7) and the profile said "game 0.0 fps".
+#if REX_PLATFORM_SWITCH
   RexSwitchPerfCount(0);
+#endif
   State& s = S();
   std::lock_guard lock(s.mutex);
   s.render_sum += busy_ms;
