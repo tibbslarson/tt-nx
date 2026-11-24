@@ -90,6 +90,14 @@ endif()
 
 target_include_directories(tabletennis PRIVATE src)
 
+# Step 7: Renut's Direct3D-level renderer (reNut by masterspike52, through banjo-nx and sa2-nx;
+# cmake/tt_renut_gpu.cmake), chosen at boot with tt_renderer = "renut"; the emulated GPU stays the default. Off until
+# its hooks are retargeted to Table Tennis's Direct3D (docs/tt-renut.md).
+option(TT_RENUT_RENDERER "Link Renut's Direct3D-level renderer (tt_renderer = renut)" OFF)
+if(TT_RENUT_RENDERER)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/tt_renut_gpu.cmake")
+endif()
+
 if(NOT REXGLUE_PLATFORM_SWITCH)
     add_custom_command(TARGET tabletennis POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tabletennis.toml
