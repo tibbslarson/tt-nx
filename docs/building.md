@@ -123,6 +123,23 @@ Only two files are added and the program is relinked, so this build is quick. Pl
 then quit the game normally. `out\tt_d3d_census.csv` holds the counts (docs/tt-d3d-notes.md says what to look for).
 To go back to the normal build, run the first two lines again with `-DTT_D3D_CENSUS=OFF`.
 
+## 7a. The shader capture run (collects the game's shaders for Renut)
+
+```powershell
+powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=OFF -DTT_SHADER_CAPTURE=ON"
+```
+```powershell
+powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
+```
+```powershell
+.\out\pc\tabletennis.exe
+```
+
+Again only a relink. Play the menus, a match, training mode and a second venue if you can, then quit normally.
+Everything goes to `out\tt_shader_capture` (vs_/ps_ files are shaders, decl_ files vertex declarations,
+`capture.csv` the list). It is your game's data, so it stays out of the repository. To go back to the normal build,
+run the first two lines again with `-DTT_SHADER_CAPTURE=OFF`.
+
 ## Known gaps (on purpose, for now)
 
 These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the

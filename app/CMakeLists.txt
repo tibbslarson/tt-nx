@@ -64,6 +64,17 @@ if(TT_D3D_CENSUS)
     list(APPEND TT_SOURCES src/tt_d3d_census.cpp "${TT_CENSUS_HOOKS}")
 endif()
 
+# Step 7's shader capture build (diagnostic only): every shader blob and vertex declaration the game hands Direct3D,
+# and four snapshots of the device, go to out/tt_shader_capture (src/tt_shader_capture.cpp). Same folder, same quick
+# relink as the census. It hooks four of the census's functions, so the two cannot be on together.
+option(TT_SHADER_CAPTURE "Write every shader the game creates to out/tt_shader_capture (step 7 diagnostic)" OFF)
+if(TT_SHADER_CAPTURE)
+    if(TT_D3D_CENSUS)
+        message(FATAL_ERROR "TT_SHADER_CAPTURE and TT_D3D_CENSUS hook the same functions: turn one off")
+    endif()
+    list(APPEND TT_SOURCES src/tt_shader_capture.cpp)
+endif()
+
 if(WIN32)
     add_executable(tabletennis WIN32 ${TT_SOURCES})
 else()
