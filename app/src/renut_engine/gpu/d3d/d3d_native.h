@@ -97,29 +97,59 @@ inline i64 TruncateToI64(double value) {
 }
 
 // Device fields used by more than one part of the runtime.
-// sa2-nx (2026-10-20): SA2's XDK (d3d.h). The public part (to 0x2AA4) is N&B's;
-// the private fields are SA2's, N&B's value in brackets. Those marked "+N" are
-// placed by the shift of the fields around them and not read from SA2's code:
-// only the functions sa2-nx does not hook use them (tiling, command buffers).
+// tt-nx (step 7e): Table Tennis's Direct3D (2.0.2417) runs its own state
+// setters, Clear, Resolve, tiling and Swap under Renut's renderer (the hooks
+// are the GPU boundary only: hooks/device.cpp, draw.cpp, shader.cpp,
+// resource.cpp), so of this runtime only the ring stub, the fences and Swap's
+// queueing run. The offsets those use are Table Tennis's (tt_d3d_layout.h,
+// d3d.h); the rest are N&B's, marked so, and read only by N&B's native state
+// code (d3d_native_state.cpp, still compiled, never called here).
 namespace off {
-constexpr u32 Ring = 0x30;                 // m_pRing
-constexpr u32 RingLimit = 0x34;            // m_pRingLimit
-constexpr u32 RingGuarantee = 0x38;        // m_pRingGuarantee
-constexpr u32 PredicatedPending2 = 0x28;   // m_Predicated_PendingMask2
-constexpr u32 SetRenderStateCall = 0x40;   // [101]
-constexpr u32 SetSamplerStateCall = 0x1D4; // [20]
-constexpr u32 GetRenderStateCall = 0x224;  // [101]
-constexpr u32 GetSamplerStateCall = 0x3B8; // [20]
-constexpr u32 TextureFetch = 0x480;        // m_Constants.TextureFetch[26], 24 bytes each
-constexpr u32 VertexFetch = 0x6F0;         // m_Constants.VertexFetch[18], 8 bytes each
-constexpr u32 SurfaceInfo = 0x2880;        // m_DestinationPacket
+// The ring (TT: +0 the write pointer, written pre-incremented; +4 the segment's
+// hard end, which the reservation sub_82359AF8 tests; +8 the soft limit,
+// 160 bytes before it, which the packet writers test to call KickOff).
+constexpr u32 Ring = 0;
+constexpr u32 RingLimit = 4;
+constexpr u32 RingGuarantee = 8;
+constexpr u32 FenceCompletion = 10384;     // -> the completed-fence word (+0; +60 the read pointer)
+constexpr u32 FenceTag = 10396;            // the current fence, +2 a fence
+constexpr u32 Flags = 10432;               // TT: 0x10 tiling, 0x04 tile-predicated draws, 0x80 no hardware
+constexpr u32 Flags1 = 10433;              // TT: 0x04 immediate fences, 0x40 swap pending, 0x80 out of ring
+constexpr u32 Flags2 = 10434;
+constexpr u32 Flags3 = 10435;              // N&B's meaning (one-pass Z); unknown in TT
+constexpr u32 IndexBuffer = 12532;
+constexpr u32 RenderTargets = 12536;       // [4]
+constexpr u32 DepthStencil = 12552;
+constexpr u32 StreamSources = 12556;       // TT: {offset, buffer} pairs (d3d.h StreamSourceOffset)
+constexpr u32 StreamStrides = 12688;       // u8[16], stride / 4
+constexpr u32 Textures = 12704;            // [26]
+constexpr u32 Predication = 12960;         // SetPredication sub_8235BF00
+constexpr u32 PredicationSet = 12964;
+constexpr u32 TilingSurfaces = 12976;      // the 4 targets and depth BeginTiling bound (12972 the first of them)
+constexpr u32 TileCount = 12996;           // BeginTiling sub_8235C038
+constexpr u32 TileRects = 13000;           // D3DRECT[TileCount]
+constexpr u32 TileOrigins = 13240;         // per tile, x & ~31, y & ~31, then the far corner rounded up
+constexpr u32 TilingExtent = 13480;        // widest and tallest tile edge
+constexpr u32 CommandBuffer = 13536;       // TT: set while BeginTiling collects the tiles' commands
+constexpr u32 AutoDepthStencil = 13972;    // the device init's presentation set-up sub_82366530
+constexpr u32 AutoFrontBuffer = 13976;
+constexpr u32 AutoBackBuffer = 13980;
+// N&B's, not Table Tennis's (d3d_native_state.cpp only).
+constexpr u32 PredicatedPending2 = 0x28;
+constexpr u32 SetRenderStateCall = 0x40;
+constexpr u32 SetSamplerStateCall = 0x1D4;
+constexpr u32 GetRenderStateCall = 0x224;
+constexpr u32 GetSamplerStateCall = 0x3B8;
+constexpr u32 TextureFetch = 0x480;        // the same in TT
+constexpr u32 VertexFetch = 0x6F0;         // the same in TT
+constexpr u32 SurfaceInfo = 0x2880;
 constexpr u32 Color0Info = 0x2884;
 constexpr u32 DepthInfo = 0x2888;
-constexpr u32 WindowOffset = 0x28C0;       // m_WindowPacket
+constexpr u32 WindowOffset = 0x28C0;
 constexpr u32 WindowScissorTL = 0x28C4;
 constexpr u32 WindowScissorBR = 0x28C8;
-constexpr u32 ColorMask = 0x28DC;          // m_ValuesPacket
-constexpr u32 DepthControl = 0x2934;       // m_ControlPacket
+constexpr u32 ColorMask = 0x28DC;
+constexpr u32 DepthControl = 0x2934;
 constexpr u32 BlendControl0 = 0x2938;
 constexpr u32 ColorControl = 0x293C;
 constexpr u32 HiControl = 0x2940;
@@ -128,43 +158,17 @@ constexpr u32 ModeControl = 0x2948;
 constexpr u32 BlendControl1 = 0x2958;
 constexpr u32 BlendControl2 = 0x295C;
 constexpr u32 BlendControl3 = 0x2960;
-constexpr u32 FenceCompletion = 11024;     // -> the completed-fence word [0x2A90]
-constexpr u32 FenceTag = 11036;            // the current fence [0x2A9C]
-constexpr u32 CommandBufferTagMask = 11040;   // Common bits a recorded buffer tracks [0x2AA0] +128
-constexpr u32 TilePredication = 11060;     // SetPredication / SetCommandBufferPredication args [0x2AB4] +128
-constexpr u32 RunPredication = 11064;      // [0x2AB8] +128
-constexpr u32 Flags = 11068;               // bytes 11068-11071, see below [0x2ABC]
-constexpr u32 Flags1 = 11069;
-constexpr u32 Flags2 = 11070;
-constexpr u32 Flags3 = 11071;
-constexpr u32 ScissorRect = 13052;         // SetScissorRect's RECT [0x3184] (SA2's Present)
-constexpr u32 IndexBuffer = 12812;         // [0x3094]
-constexpr u32 RenderTargets = 12816;       // [4] [0x3098]
-constexpr u32 DepthStencil = 12832;        // [0x30A8]
-constexpr u32 StreamSources = 12836;       // [16] [0x30AC]
-constexpr u32 StreamStrides = 12904;       // u8[16], stride / 4 [0x30F0]
-constexpr u32 Textures = 12920;            // [26] [0x3100]
-constexpr u32 Predication = 13084;         // tile predication of the next draws, ~0 none [0x31A4] +376
-constexpr u32 RunPredicationState = 13088; // [0x31A8] +376
-constexpr u32 PredicationSet = 13092;      // 1 while SetPredication's mask is non-zero [0x31AC] +376
-constexpr u32 TilingSurfaces = 13104;      // the 4 targets and depth BeginTiling bound [0x31B8] +376
-constexpr u32 TileCount = 13124;           // [0x31CC] +376
-constexpr u32 TileRects = 13128;           // D3DRECT[TileCount] [0x31D0] +376
-constexpr u32 TileOrigins = 13368;         // per tile, x & ~31, y & ~31 [0x32C0] +376
-constexpr u32 TilingExtent = 13556;        // widest and tallest tile edge [0x337C] +376
-constexpr u32 CommandBuffer = 13920;       // the D3DCommandBuffer being recorded [0x34CC]
-constexpr u32 SideBuffer = 17136;          // [0x4158] (sub_8255C808)
-constexpr u32 AutoDepthStencil = 15228;    // InitializePresentationParameters' surfaces [0x39E8]
-constexpr u32 AutoFrontBuffer = 15232;     // [0x39EC] (SA2's Present)
-constexpr u32 AutoBackBuffer = 15236;      // [0x39F0] (SA2's Present)
+constexpr u32 CommandBufferTagMask = 11040;
+constexpr u32 TilePredication = 11060;
+constexpr u32 RunPredication = 11064;
+constexpr u32 ScissorRect = 13052;
+constexpr u32 RunPredicationState = 13088;
+constexpr u32 SideBuffer = 17136;
 }  // namespace off
 
-// Flags (11068; N&B 0x2ABC) bits: 0x01 the draws that follow run in each tile's pass,
-// 0x08/0x04 command buffer recording modes, 0x10/0x20 tiling, 0x80 no GPU
-// hardware. Flags1 (11069): 0x02 fences complete as they are written, 0x20
-// the device's command memory ran out.
+// N&B's Flags bits (d3d_native_state.cpp).
 constexpr u8 kFlagsNoHardware = 0x80;
-constexpr u8 kFlags1ImmediateFences = 0x02;
+constexpr u8 kFlags1ImmediateFences = 0x04;  // TT's (10433)
 
 // Ring stub and fences (hooks/device.cpp).
 void RewindRing(Device device);

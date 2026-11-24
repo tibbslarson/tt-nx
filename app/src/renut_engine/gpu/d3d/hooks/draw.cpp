@@ -563,17 +563,21 @@ void D3DDevice_SetPixelShader_hook(u32 device, u32 shader) {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// sa2-nx (2026-10-20): SA2's hooks (N&B's addresses in brackets)
+// tt-nx (step 7e): Table Tennis's hooks (sa2-nx's model; N&B's addresses in brackets)
 // ---------------------------------------------------------------------------
-// The draws are Renut's at SA2's addresses (same signatures; sa2-nx's own hooks there, src/me/sa2_me_hooks.cpp and
-// src/me/sa2_d3d_api.cpp, hand over to these when Renut's renderer is chosen). SA2 does not tile, export, record
-// command buffers or draw tessellated, and its Present is left to its own code (its Resolve and Swap are hooked).
+// The draws are Renut's (Table Tennis's own would flush the device's state into GPU packets). Clear, Resolve and tiling
+// queue their host work from the device as it is at the call, then Table Tennis's own function does the device work:
+// its packets go into the ring sink, its inline data into the scratch (device.cpp), its fences through the hooked
+// BlockOnFence and KickOff.
 //
-// Clear and Resolve: the host work is queued from the device as it is at the call (the same snapshot N&B's hooks
-// take), then SA2's own function does the device work N&B's hooks did natively (d3d_native.h is N&B's layout): its
-// packets go into the ring sink, its inline data into the scratch (device.cpp), its fences through the hooked
-// BlockOnFence and KickOff. SA2's Clear (sub_82563AB0) calls ClearF once per rect, and the game calls ClearF directly
-// too, so ClearF is the hook.
+// Predicated tiling, which the game uses twice a frame (census: BeginTiling sub_8235C038 and EndTiling sub_8235C460 2
+// per frame): the game draws the scene once between the two, then resolves each tile itself with SetPredication
+// (sub_8235BF00) to that tile (sub_82150A38), and EndTiling replays the collected commands per tile on the GPU. On the
+// host every surface bound while tiling is backed by a target covering all the tiles (SetTilingExtentLocked), drawn
+// once, and each tile's resolve copies its rect from it. Table Tennis's EndTiling takes no resolve arguments (N&B's
+// does), and its BeginTiling's clear covers one tile of EDRAM, which on the host is the whole target.
+//
+// Not hooked: DrawVerticesUP (sub_8235CD88) and DrawIndexedVerticesUP (not found), never called in the census run.
 
 namespace {
 
@@ -597,33 +601,51 @@ void QueueHostResolve(u32 device, u32 flags, const ClearRect *rect, u32 dest_tex
   }
 }
 
+// Set while BeginTiling's own clear runs (the game's thread): that clear is of the whole tiled target.
+thread_local bool t_tiling_clear = false;
+
+// Tile rects BeginTiling keeps (13000 to the tile origins at 13240).
+constexpr u32 kMaxTiles = 15;
+
+// void D3DDevice_DrawIndexedVertices(D3DDevice*, D3DPRIMITIVETYPE, INT BaseVertexIndex, UINT StartIndex,
+//     UINT IndexCount) [sub_82357B30; N&B 0x826567C8]: Table Tennis's ignores BaseVertexIndex and StartIndex (it sets
+// VGT_INDX_OFFSET, +11540, to 0 and starts at the index buffer's address; its callers pass 0 for both).
+void TtDrawIndexedVertices_hook(u32 device, u32 primitive, u32 /*base_vertex*/, u32 /*start_index*/,
+                                u32 index_count) {
+  D3DDevice_DrawIndexedVertices_hook(device, primitive, 0, 0, index_count);
+}
+
 }  // namespace
 
-BANJO_RENUT_HOOK_SHARED(sub_82565C60, D3DDevice_DrawVertices_hook);  // D3DDevice_DrawVertices [0x8222C7A0]
-BANJO_RENUT_HOOK_SHARED(sub_82566078, D3DDevice_DrawIndexedVertices_hook);  // D3DDevice_DrawIndexedVertices [0x826567C8]
-BANJO_RENUT_HOOK_SHARED(sub_82565C18, D3DDevice_DrawVerticesUP_hook);  // D3DDevice_DrawVerticesUP [0x8222E520]
-BANJO_RENUT_HOOK_SHARED(sub_82565758, D3DDevice_BeginVertices_hook);  // D3DDevice_BeginVertices [0x8222CC50]
+// void D3DDevice_DrawVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT StartVertex, UINT VertexCount) [sub_823578F0;
+// N&B 0x8222C7A0]: StartVertex through VGT_INDX_OFFSET (+11540), auto-indexed. One caller (sub_82484268).
+BANJO_RENUT_HOOK(sub_823578F0, D3DDevice_DrawVertices_hook);
+BANJO_RENUT_HOOK(sub_82357B30, TtDrawIndexedVertices_hook);
+// void *D3DDevice_BeginVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT VertexCount, UINT VertexStreamZeroStride)
+// [sub_82357630; N&B 0x8222CC50]: the game's quads and sprites (about 200 a frame); its callers end inline with
+// m_pRing = [device + 13652] (d3d.h kDeviceOffsetVerticesRingEnd).
+BANJO_RENUT_HOOK(sub_82357630, D3DDevice_BeginVertices_hook);
 
 // void D3DDevice_ClearF(D3DDevice*, DWORD Flags, const D3DRECT *pRect, const D3DVECTOR4 *pColor, float Z,
-//     DWORD Stencil) [sub_82563978; N&B 0x822811A0]: Z in f1 (r7's slot), Stencil in r8.
-BANJO_RENUT_HOOK_RAW(sub_82563978) {
+//     DWORD Stencil) [sub_8235CFD8; N&B 0x822811A0]: Z in f1 (r7's slot), Stencil in r8. The game's clear wrapper
+// (sub_8214F088), BeginTiling and Resolve's clears all come here.
+BANJO_RENUT_HOOK_RAW(sub_8235CFD8) {
   const u32 device = ctx.r3.u32, flags = ctx.r4.u32, rect_va = ctx.r5.u32, color_va = ctx.r6.u32;
   ClearRect rect;
-  const bool has_rect = rect_va && ReadRect(rect_va, rect);
+  const bool has_rect = !t_tiling_clear && rect_va && ReadRect(rect_va, rect);
   float color[4] = {0, 0, 0, 0};
   if (color_va)
     ReadVector4(color_va, color);
   QueueHostClear(device, flags, has_rect ? &rect : nullptr, color, float(ctx.f1.f64), ctx.r8.u32);
-  __imp__sub_82563978(ctx, base);
+  __imp__sub_8235CFD8(ctx, base);
 }
 
 // void D3DDevice_Resolve(D3DDevice*, DWORD Flags, const D3DRECT *pSourceRect, D3DBaseTexture *pDestTexture,
 //     const D3DPOINT *pDestPoint, UINT DestLevel, UINT DestSliceOrFace, const D3DVECTOR4 *pClearColor, float ClearZ,
-//     DWORD ClearStencil, const D3DRESOLVE_PARAMETERS *pParameters) [sub_825656F8; N&B 0x8222D6C8]: ClearZ in f1,
-// ClearStencil and pParameters in the caller's argument words at +92 and +100 (sub_825656F8 reads them there). Every
-// resolve of SA2 comes here: the game's, the Present's and Direct3D's own (sub_825645A0, the core, has no other
-// caller).
-BANJO_RENUT_HOOK_RAW(sub_825656F8) {
+//     DWORD ClearStencil, const D3DRESOLVE_PARAMETERS *pParameters) [sub_8235DD08; N&B 0x8222D6C8]: ClearZ in f1,
+// ClearStencil and pParameters in the caller's argument words at +92 and +100 (the game's callers store them there,
+// sub_8215EC28). While tiling the game resolves a tile at a time, the rect in screen space.
+BANJO_RENUT_HOOK_RAW(sub_8235DD08) {
   const u32 device = ctx.r3.u32, flags = ctx.r4.u32, rect_va = ctx.r5.u32, dest_texture = ctx.r6.u32;
   const u32 point_va = ctx.r7.u32, dest_level = ctx.r8.u32, dest_slice = ctx.r9.u32, color_va = ctx.r10.u32;
   const u32 clear_stencil = LoadU32(ctx.r1.u32 + 92);
@@ -636,5 +658,47 @@ BANJO_RENUT_HOOK_RAW(sub_825656F8) {
   }
   QueueHostResolve(device, flags, has_rect ? &rect : nullptr, dest_texture, dest_x, dest_y, dest_level, dest_slice,
                    color_va, float(ctx.f1.f64), clear_stencil);
-  __imp__sub_825656F8(ctx, base);
+  __imp__sub_8235DD08(ctx, base);
+}
+
+// void D3DDevice_BeginTiling(D3DDevice*, DWORD Flags, DWORD Count, const D3DRECT *pTileRects,
+//     const D3DVECTOR4 *pClearColor, float ClearZ, DWORD ClearStencil) [sub_8235C038; N&B 0x822788A0]: ClearZ in f1
+// (r8's slot), ClearStencil in r9. Without Flags bit 0 it clears (ClearF, flags 0x3F) one tile's worth of EDRAM.
+BANJO_RENUT_HOOK_RAW(sub_8235C038) {
+  const u32 device = ctx.r3.u32, count = ctx.r5.u32, rects_va = ctx.r6.u32;
+  std::vector<ClearRect> tiles;
+  for (u32 i = 0; i < count && i < kMaxTiles; ++i) {
+    ClearRect rect;
+    if (!ReadRect(rects_va + i * 16, rect))
+      break;
+    tiles.push_back(rect);
+  }
+  if (!IsRecordingCommandBuffer(device)) {
+    FlushDeferredVertices(device);
+    u32 width = 0, height = 0;
+    for (const ClearRect &rect : tiles) {
+      width = std::max(width, u32(std::max(rect.x2, 0)));
+      height = std::max(height, u32(std::max(rect.y2, 0)));
+    }
+    render_thread::Queue([tiles, width, height] {
+      SetTilingExtentLocked(width, height);
+      SetTilesLocked(tiles.data(), u32(tiles.size()));
+    });
+  }
+  t_tiling_clear = true;
+  __imp__sub_8235C038(ctx, base);
+  t_tiling_clear = false;
+}
+
+// HRESULT D3DDevice_EndTiling(D3DDevice*) [sub_8235C460]: the game's resolves came before it.
+BANJO_RENUT_HOOK_RAW(sub_8235C460) {
+  const u32 device = ctx.r3.u32;
+  __imp__sub_8235C460(ctx, base);
+  if (!IsRecordingCommandBuffer(device)) {
+    FlushDeferredVertices(device);
+    render_thread::Queue([] {
+      SetTilingExtentLocked(0, 0);
+      SetTilesLocked(nullptr, 0);
+    });
+  }
 }

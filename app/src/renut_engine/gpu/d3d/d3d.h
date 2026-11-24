@@ -353,31 +353,34 @@ constexpr u32 kDeviceOffsetVertexShader = 12948;       // SetVertexShader sub_82
 constexpr u32 kDeviceOffsetTessellationControl = 11684 + 0x14;
 constexpr u32 kDeviceOffsetMaxTessellationLevel = 11684 + 0x18;
 constexpr u32 kDeviceOffsetMinTessellationLevel = 11684 + 0x1C;
-// Tile predication mask of the draws that follow, ~0 for none. Unknown in
-// Table Tennis: 12952, after the shaders as N&B's 0x31A4 is (low). The
-// renderer reads it only while tiling.
-constexpr u32 kDeviceOffsetPredication = 12952;
-// D3DCommandBuffer being recorded: KickOff (sub_8235A980) does nothing while
-// it is set [SA2 13920] (medium).
+// Tile predication mask of the draws that follow (SetPredication
+// sub_8235BF00: 0 for none) [SA2 13084]. The renderer reads it only while
+// tiling. 12964 is 1 while the mask is non-zero.
+constexpr u32 kDeviceOffsetPredication = 12960;
+// Not a D3DCommandBuffer in Table Tennis: BeginTiling (sub_8235C038, through
+// sub_82367A90) sets it while the tiles' commands are collected, and KickOff
+// (sub_8235A980) and BlockOnFence (sub_8235AA78) do not submit then. The game
+// records no command buffers (guest/command_buffers.cpp, RecordingBuffer).
 constexpr u32 kDeviceOffsetCommandBuffer = 13536;
 // The leading part of the device the draw, clear and resolve paths read (to
 // past the bound shaders and the predication mask); a copy of it stands in for
 // the device when a recorded command buffer is replayed.
-constexpr u32 kDeviceSnapshotSize = 12960;
+constexpr u32 kDeviceSnapshotSize = 12968;
 static_assert(kDeviceOffsetVertexShader + 4 <= kDeviceSnapshotSize);
 static_assert(kDeviceOffsetPredication + 4 <= kDeviceSnapshotSize);
-// m_pRing the inline end of BeginVertices restores. Unknown in Table Tennis
-// (no BeginVertices found yet).
-constexpr u32 kDeviceOffsetVerticesRingEnd = 0;
+// m_pRing the inline end of BeginVertices restores: BeginVertices
+// (sub_82357630) stores the ring there, and its callers end with
+// m_pRing = [device + 13652] (sub_821501E8) [SA2: N&B's place].
+constexpr u32 kDeviceOffsetVerticesRingEnd = 13652;
 // Swap bookkeeping (Swap sub_8235B750, SynchronizeToPresentationInterval
-// sub_8235B5E0). The swap count and the swap / present fence tags are not
-// found yet: Swap writes 13992 (the shown surface), 14040 / 14044 (a fence
-// pair), 20472, 20548 (+2 a swap) and 20584, the candidates.
+// sub_8235B5E0). Table Tennis's own Swap runs under Renut's renderer (its hook
+// queues the frame first, hooks/device.cpp), so the renderer writes none of
+// these; the swap count is not read either.
 constexpr u32 kDeviceOffsetFrontBuffer = 13992;
 constexpr u32 kDeviceOffsetSwapCount = 20548;        // low [SA2 16968]
 constexpr u32 kDeviceOffsetFenceTag = 10396;         // current fence tag [SA2 11036]
-constexpr u32 kDeviceOffsetSwapFenceTag = 14040;     // low [SA2 11056]
-constexpr u32 kDeviceOffsetPresentFenceTag = 14044;  // low [SA2 15344]
+constexpr u32 kDeviceOffsetSwapFenceTag = 14040;     // the last Swap's fence (sub_8235A150 waits for it) [SA2 11056]
+constexpr u32 kDeviceOffsetPresentFenceTag = 14044;  // the one before [SA2 15344]
 constexpr u32 kDeviceOffsetSwapFlags = 10433;        // [SA2 11069]
 constexpr u8 kSwapFlagPending = 0x40;                // [0x10]
 constexpr u32 kDeviceOffsetPresentationInterval = 13788;  // D3DPRESENT_PARAMETERS at 13736, +52

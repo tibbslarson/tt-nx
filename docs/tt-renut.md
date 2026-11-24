@@ -27,16 +27,55 @@ The keys sa2-nx named `sa2_renut_*`, `sa2_renderer` and `sa2_vsync_relaxed` are 
 |---|---|---|
 | 7a | Shader capture build (`-DTT_SHADER_CAPTURE=ON`, docs/building.md) | done: 94 vertex and 191 pixel shaders, 18 vertex declarations |
 | 7b | Table Tennis's 2.0.2417 shader blobs as containers the translator reads | done: all 285 translate and compile (SPIR-V, Linux) |
-| 7c | Renut, plume, the translator and ImGui in the build, behind `TT_RENUT_RENDERER` | sources in; not yet built on the PC |
-| 7d | Renut's device and resource layouts from `tt_d3d_layout.h` | done in `d3d/d3d.h` and the renderer's reads; unknowns marked (tiling, swap count) |
-| 7e | The hooks at Table Tennis's addresses | not started; still sa2-nx's addresses |
-| 7f | First light on the PC, then pacing | |
+| 7c | Renut, plume, the translator and ImGui in the build, behind `TT_RENUT_RENDERER` | sources in; first PC build in 7f |
+| 7d | Renut's device and resource layouts from `tt_d3d_layout.h` | done in `d3d/d3d.h` and the renderer's reads |
+| 7e | The hooks at Table Tennis's addresses | done: 21 hooks, below; compiles (syntax check in the cloud), not yet run |
+| 7f | First light on the PC, then pacing | next (docs/building.md, 7f) |
 
-Found so far for 7e: Table Tennis's Direct3D_CreateDevice is inlined into the game (sub_8214F648: the device block from
-sub_82359A98, the behaviour flags at +20592, then the device's initialisation sub_82366A30 with the GPU, and
-sub_8235EAD8). There is no device type without hardware as in SA2's, so the hook replaces sub_82366A30 itself. The
-presentation interval is at +13788 (SynchronizeToPresentationInterval sub_8235B5E0; SA2 14000), and the Swap keeps the
-shown surface at +13992.
+## The hooks (7e)
+
+sa2-nx's model: Table Tennis's own Direct3D keeps running under Renut, and its device's shadow state is what the
+renderer reads at each draw. Its own device init (`sub_82366A30`, called by the game's inlined CreateDevice
+`sub_8214F648`), state setters, resource creation and locks, Clear, Resolve, tiling and Swap all run; their GPU packets
+go into a ring sink nothing reads. Without the emulated GPU the kernel's `Vd*` calls and the GPU's registers are inert.
+The hooks are the GPU boundary only:
+
+| Address | Function | Hook |
+|---|---|---|
+| `8235AF08` | ring start-up (from the device init) | the sink set up first, the game's own code, then the ring on the sink and the device the renderer's |
+| `8235A980` | KickOff | the batch's fence queued for the render thread, ring rewound |
+| `8235A150` | new ring segment | the sink again (its wait for the Swap before last left out) |
+| `8235A088` | inline data | scratch nothing reads |
+| `8235AA78` | BlockOnFence (fence by pointer) | waits for the render thread to complete the fence |
+| `823643E0` | CBlocker::Check | 0: every other GPU wait ends at once |
+| `8235AEB0` | InsertCallback | run once the render thread has read the work before it |
+| `8235B750` | Swap | the frame queued around the game's own Swap (which does the device's bookkeeping) |
+| `823578F0`, `82357B30` | DrawVertices, DrawIndexedVertices | Renut's draws |
+| `82357630` | BeginVertices | Renut's (the inline end restores the ring from +13652) |
+| `8235CFD8`, `8235DD08` | ClearF, Resolve | host work queued, then the game's code |
+| `8235C038`, `8235C460` | BeginTiling, EndTiling | the tiles to the renderer, then the game's code |
+| `82357168`, `82356E60` | CreateVertexShader, CreatePixelShader | the game's code, then the host shader keyed by the container's hash |
+| `82356DA8`, `82356CF0` | the shaders' Release | the host side dropped at the last one |
+| `82357480` | CreateVertexDeclaration | the game's code, then the host declaration |
+| `82352708` | D3DResource_Destroy | the host objects dropped, then the game's code |
+
+Found on the way:
+
+- **The game tiles its frames** (predicated tiling, two brackets a frame). Between BeginTiling and EndTiling it draws
+  once, then resolves each tile itself with SetPredication (`sub_8235BF00`, the mask at +12960) to that tile. On the
+  host a surface bound while tiling is backed by one target covering all the tiles, drawn once; each tile's resolve
+  copies its rect from it. Table Tennis's EndTiling takes only the device, and BeginTiling's own clear covers one tile
+  of EDRAM, which on the host is the whole target.
+- **What the census called DrawVertices** (`82357630`, about 200 a frame) is BeginVertices: the game's quads and
+  sprites write their vertices straight into the ring. The real DrawVertices is `823578F0`.
+- **DrawIndexedVertices ignores BaseVertexIndex and StartIndex** (it zeroes VGT_INDX_OFFSET and starts at the index
+  buffer's address); the game passes 0 for both.
+- **13536 is not a command buffer:** BeginTiling sets it while it collects the tiles' commands. Table Tennis records
+  no command buffers, so the renderer's command buffer recording is off (`guest/command_buffers.cpp`).
+- The device snapshot the render thread reads grew to 12968 bytes, to take in the predication mask.
+
+Not hooked: DrawVerticesUP (`8235CD88`, never called in the census run) and SynchronizeToPresentationInterval (its
+packets go to the sink; it sets the swap-pending flag itself). The gamma ramp is not passed to the scan-out yet.
 
 ## The shaders (7b)
 

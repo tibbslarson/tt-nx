@@ -448,14 +448,15 @@ void D3DVertexShader_Bind_hook(u32 shader_va, u32 /*flags*/, u32 declaration_va,
 } // namespace
 
 // ---------------------------------------------------------------------------
-// sa2-nx (2026-10-20): SA2's hooks (N&B's addresses in brackets)
+// tt-nx (step 7e): Table Tennis's hooks (sa2-nx's model; N&B's addresses in brackets)
 // ---------------------------------------------------------------------------
-// SA2's shader objects stay the game's: its D3DDevice_CreateVertexShader / CreatePixelShader (sub_8255E750 /
-// sub_8255E568) copy the container into the object and call XGRegisterVertexShader / XGRegisterPixelShader on it
-// (the same object layout as N&B's: the container at +0x368 / +0x28, the physical part's pointer at +0x20 / +0x18).
-// So the two XGRegister functions are the hooks: SA2's own code first, then the host side keyed by the container's
-// hash (RegisterGuestShader). The vertex declarations stay the game's too: the host side is kept per object.
-
+// Table Tennis's shader objects stay the game's, as SA2's do. Its Direct3D (2.0.2417) has no XGRegister functions and
+// no container in the object: D3DDevice_CreateVertexShader / CreatePixelShader (sub_82357168 / sub_82356E60) take the
+// container the game hands them (flags 0x102A0E0x, the translator's tt_v14_container.h) and copy its parts into a
+// 592- / 52-byte object and physical memory. So those two are the hooks: the game's own code first, then the host side
+// for the object it returned, keyed by the hash of the container as handed in (what the translator keys it by too).
+// The objects' last Release (sub_82356DA8 / sub_82356CF0) drops the host side. The vertex declarations stay the
+// game's too: the host side is kept per object.
 namespace {
 
 // The host side of a declaration the game's Direct3D made from pElements (D3DVERTEXELEMENT9[], up to D3DDECL_END:
@@ -475,24 +476,96 @@ void RegisterGuestDeclaration(u32 declaration_va, const GuestVertexElement *elem
 
 }  // namespace
 
-// void XGRegisterVertexShader(D3DVertexShader*, void *pPhysicalPart) [sub_8255E658; N&B 0x8264E7B8]
-BANJO_RENUT_HOOK_RAW(sub_8255E658) {
-  const u32 shader = ctx.r3.u32, physical = ctx.r4.u32;
-  __imp__sub_8255E658(ctx, base);
-  RegisterGuestShader(shader, physical, false);
+REX_EXTERN(__imp__sub_82357168);  // D3DDevice_CreateVertexShader, the original
+REX_EXTERN(__imp__sub_82356E60);  // D3DDevice_CreatePixelShader, the original
+
+namespace {
+
+// The host side of a shader object Table Tennis's Direct3D made from 'container' (the game's, read before the call).
+void RegisterGuestShaderContainer(u32 shader_va, const std::vector<uint8_t> &container, bool pixel) {
+  const uint64_t hash = HashShaderContainer(container.data());
+  const RecordKind kind = pixel ? RecordKind::PixelShader : RecordKind::VertexShader;
+  if (!FindShaderEntry(hash))
+    CaptureMissingShader(container.data(), pixel, hash);
+  render_thread::Queue([shader_va, hash, kind] {
+    auto &shader = g_guest_shaders[shader_va];
+    if (shader && shader->hash == hash && shader->kind == kind)
+      return;
+    ForgetShader(shader_va);
+    shader = std::make_unique<ShaderRecord>();
+    shader->kind = kind;
+    shader->self_va = shader_va;
+    shader->hash = hash;
+    shader->entry = FindShaderEntry(hash);
+    PipelineShaderLoaded(shader->entry);
+  });
 }
 
-// void XGRegisterPixelShader(D3DPixelShader*, void *pPhysicalPart) [sub_8255DBF8; N&B 0x8264E670]
-BANJO_RENUT_HOOK_RAW(sub_8255DBF8) {
-  const u32 shader = ctx.r3.u32, physical = ctx.r4.u32;
-  __imp__sub_8255DBF8(ctx, base);
-  RegisterGuestShader(shader, physical, true);
+// The container the game hands Create*Shader, copied (its sizes checked), or empty.
+std::vector<uint8_t> CopyShaderContainer(u32 container_va, bool pixel) {
+  const auto *header = GuestPtr<const d3d::ShaderContainer>(container_va);
+  if (!header)
+    return {};
+  const u32 flags = header->flags;
+  const u32 virtual_size = header->virtualSize;
+  const u32 physical_size = header->physicalSize;
+  if ((flags & 0xFFFFFFFEu) != 0x102A0E00u || ((flags & 1) != 0) == pixel || virtual_size < 0x18 ||
+      virtual_size > 0x10000 || physical_size == 0 || physical_size > 0x100000) {
+    RGPU_ERROR("Create{}Shader: no 2.0.2417 shader container at {:08X} (flags {:08X})", pixel ? "Pixel" : "Vertex",
+               container_va, flags);
+    return {};
+  }
+  const auto *bytes = GuestPtr<const uint8_t>(container_va);
+  return std::vector<uint8_t>(bytes, bytes + size_t(virtual_size) + physical_size);
 }
 
-// D3DVertexDeclaration *D3DDevice_CreateVertexDeclaration(const D3DVERTEXELEMENT9*) [sub_8255E198; N&B 0x8264EA90]
-BANJO_RENUT_HOOK_RAW(sub_8255E198) {
+void TtCreateShader(PPCContext &ctx, uint8_t *base, bool pixel) {
+  std::vector<uint8_t> container = CopyShaderContainer(ctx.r3.u32, pixel);
+  if (pixel)
+    __imp__sub_82356E60(ctx, base);
+  else
+    __imp__sub_82357168(ctx, base);
+  const u32 shader = ctx.r3.u32;
+  if (shader && !container.empty())
+    RegisterGuestShaderContainer(shader, container, pixel);
+}
+
+// The last Release of a shader object (its count at +4 down to 0; the original frees it).
+void TtReleaseShader(u32 shader_va) {
+  render_thread::Queue([shader_va] { ReleaseGuestShaderLocked(shader_va); });
+}
+
+}  // namespace
+
+// D3DVertexShader *D3DDevice_CreateVertexShader(const DWORD *pFunction) [sub_82357168; N&B 0x8264E8B0]
+BANJO_RENUT_HOOK_RAW(sub_82357168) {
+  TtCreateShader(ctx, base, false);
+}
+
+// D3DPixelShader *D3DDevice_CreatePixelShader(const DWORD *pFunction) [sub_82356E60; N&B 0x8264E6A8]
+BANJO_RENUT_HOOK_RAW(sub_82356E60) {
+  TtCreateShader(ctx, base, true);
+}
+
+// ULONG D3DVertexShader_Release(D3DVertexShader*) [sub_82356DA8] / D3DPixelShader_Release [sub_82356CF0]: the count
+// left.
+BANJO_RENUT_HOOK_RAW(sub_82356DA8) {
+  const u32 shader = ctx.r3.u32;
+  __imp__sub_82356DA8(ctx, base);
+  if (ctx.r3.u32 == 0)
+    TtReleaseShader(shader);
+}
+BANJO_RENUT_HOOK_RAW(sub_82356CF0) {
+  const u32 shader = ctx.r3.u32;
+  __imp__sub_82356CF0(ctx, base);
+  if (ctx.r3.u32 == 0)
+    TtReleaseShader(shader);
+}
+
+// D3DVertexDeclaration *D3DDevice_CreateVertexDeclaration(const D3DVERTEXELEMENT9*) [sub_82357480; N&B 0x8264EA90]
+BANJO_RENUT_HOOK_RAW(sub_82357480) {
   const u32 elements_va = ctx.r3.u32;
-  __imp__sub_8255E198(ctx, base);
+  __imp__sub_82357480(ctx, base);
   const u32 declaration = ctx.r3.u32;
   if (const auto *elements = declaration ? GuestPtr<const GuestVertexElement>(elements_va) : nullptr)
     RegisterGuestDeclaration(declaration, elements);

@@ -1685,15 +1685,17 @@ u32 AddRefResource(u32 resource) {
 } // namespace renut::gpu::native
 
 // ---------------------------------------------------------------------------
-// sa2-nx (2026-10-20): SA2's hooks
+// tt-nx (step 7e): Table Tennis's hooks (from sa2-nx's)
 // ---------------------------------------------------------------------------
-// SA2's resources stay its own Direct3D's (the creation, locks, AddRef and Release; the renderer reads their headers,
-// which are N&B's layout). The one hook is the teardown: the host objects attached to the resource go after the work
-// queued before that uses them, then SA2's own D3DResource_Destroy waits for the resource's fence (through the hooked
-// BlockOnFence: the render thread is then past it) and frees it.
+// The resources stay Table Tennis's own Direct3D's (the creation, locks, binds and releases; the renderer reads their
+// headers, d3d.h). The one hook is the teardown: the host objects attached to the resource go after the work queued
+// before that uses them, then the game's own destroy waits for the resource's fence (through the hooked BlockOnFence:
+// the render thread is then past it) and frees it. Table Tennis's Direct3D reaches it when a resource's last reference
+// and last bind are gone (Common & 0x00F800FF, d3d.h); the census saw no call (the game frees most of its memory with
+// its own allocator), so a host texture is also replaced when its memory gets a different header (render/textures.cpp).
 
-// void D3DResource_Destroy(D3DResource*) [sub_8254A200; N&B 0x822084F0]
-BANJO_RENUT_HOOK_RAW(sub_8254A200) {
+// void D3DResource_Destroy(D3DResource*) [sub_82352708]
+BANJO_RENUT_HOOK_RAW(sub_82352708) {
   const u32 resource = ctx.r3.u32;
   render_thread::Queue([resource] {
     ReleaseHostSurfaceLocked(resource);
@@ -1701,5 +1703,5 @@ BANJO_RENUT_HOOK_RAW(sub_8254A200) {
     ReleaseGuestShaderLocked(resource);
     ReleaseGuestDeclarationLocked(resource);
   });
-  __imp__sub_8254A200(ctx, base);
+  __imp__sub_82352708(ctx, base);
 }

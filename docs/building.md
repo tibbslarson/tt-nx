@@ -140,6 +140,34 @@ Everything goes to `out\tt_shader_capture` (vs_/ps_ files are shaders, decl_ fil
 `capture.csv` the list). It is your game's data, so it stays out of the repository. To go back to the normal build,
 run the first two lines again with `-DTT_SHADER_CAPTURE=OFF`.
 
+## 7f. First light with Renut (the new renderer)
+
+Once, to get Microsoft's shader compiler (DXC) into the tree:
+
+```powershell
+python tools\fetch_dxc.py
+```
+
+Then the build with Renut in it (the capture build goes off: both hook the same functions):
+
+```powershell
+powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=OFF -DTT_SHADER_CAPTURE=OFF -DTT_RENUT_RENDERER=ON"
+```
+```powershell
+powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
+```
+
+This build is long the first time: it builds the shader translator, translates the shaders from
+`out\tt_shader_capture` and compiles them. Then start the game with Renut chosen:
+
+```powershell
+.\out\pc\tabletennis.exe --tt_renderer=renut
+```
+
+Without `--tt_renderer=renut` the same program draws with the emulated GPU as before. If Renut's run crashes, hangs or
+draws nothing, quit it and send `out\pc_build.log` and the log from `out\pc` (the `logs` folder). Shaders the game
+uses that the capture run missed are saved next to the program and go into the next build.
+
 ## Known gaps (on purpose, for now)
 
 These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the

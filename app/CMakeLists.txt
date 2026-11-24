@@ -91,10 +91,13 @@ endif()
 target_include_directories(tabletennis PRIVATE src)
 
 # Step 7: Renut's Direct3D-level renderer (reNut by masterspike52, through banjo-nx and sa2-nx;
-# cmake/tt_renut_gpu.cmake), chosen at boot with tt_renderer = "renut"; the emulated GPU stays the default. Off until
-# its hooks are retargeted to Table Tennis's Direct3D (docs/tt-renut.md).
+# cmake/tt_renut_gpu.cmake), chosen at boot with tt_renderer = "renut"; the emulated GPU stays the default. Off by
+# default while it is brought up (docs/tt-renut.md, step 7f).
 option(TT_RENUT_RENDERER "Link Renut's Direct3D-level renderer (tt_renderer = renut)" OFF)
 if(TT_RENUT_RENDERER)
+    if(TT_SHADER_CAPTURE OR TT_D3D_CENSUS)
+        message(FATAL_ERROR "TT_RENUT_RENDERER hooks the functions TT_SHADER_CAPTURE and TT_D3D_CENSUS hook: turn those off")
+    endif()
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/tt_renut_gpu.cmake")
 endif()
 

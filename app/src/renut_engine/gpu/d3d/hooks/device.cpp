@@ -62,7 +62,6 @@ using namespace renut::gpu;
 
 // tt-nx: frames the game has presented (sa2-nx's test recorder waited on its count; tt-nx has no recorder yet).
 static std::atomic<uint64_t> g_tt_game_frames{0};
-REXCVAR_DECLARE(bool, tt_renut_gamma_ramp);  // sa2-nx (2026-10-20): backend/present.cpp
 // sa2-nx (2026-10-20, tt_renut_core_layout): the SDK's core layout (system/xthread.cpp).
 extern "C" uint32_t RexSetGuestThreadCoreLayout(int main_core, uint32_t others_mask, int others_preferred);
 
@@ -86,7 +85,10 @@ constexpr u32 kRingSinkGuaranteeMargin = 256u << 10;
 constexpr u32 kRingDataSize = 1u << 20;
 
 // CDevice-private state Direct3D_CreateDevice (0x8264DF28) sets up, as byte
-// offsets into the device allocation. sa2-nx (2026-10-20): SA2's (d3d.h),
+// offsets into the device allocation. tt-nx (step 7e): only the fence, flag,
+// kick and VdGlobalDevice words below are Table Tennis's; the others are SA2's
+// and read only by N&B's native creation code, which Table Tennis does not run
+// (its own device init does). sa2-nx (2026-10-20): SA2's (d3d.h),
 // read from its Direct3D_CreateDevice sub_8254FC10, sub_8255C808, sub_8255C878
 // and the hardware path sub_8255CDA0; N&B's in brackets.
 // Byte whose 0x80 bit marks a device without GPU hardware (its device-type-2
@@ -96,13 +98,17 @@ constexpr u8 kDeviceFlagNoHardware = 0x80;
 // Byte whose 0x2 bit makes CDevice::SetFence (0x82278528) write each fence's
 // completion value itself instead of waiting for the GPU to. The title device
 // runs without it once created: its fences complete on the render thread.
-constexpr u32 kDeviceOffsetFlags2 = 11069;  // [10941]
-constexpr u8 kDeviceFlagImmediateFences = 0x02;
+// tt-nx (step 7e): Table Tennis's 10433, bit 0x04 (InsertFence sub_8235A6A8).
+constexpr u32 kDeviceOffsetFlags2 = 10433;  // [10941]
+constexpr u8 kDeviceFlagImmediateFences = 0x04;
 // Pointer to the completed-fence word IsFencePending / BlockOnFence read.
-constexpr u32 kDeviceOffsetFenceCompletion = 11024;  // [10896]
+// tt-nx: Table Tennis's (the ring start-up sub_8235AF08 allocates the 96 bytes it points at: +0 the completed fence,
+// +60 the read pointer, which nothing writes here).
+constexpr u32 kDeviceOffsetFenceCompletion = 10384;  // [10896]
 // Nonzero while a KickOff is in progress (BlockOnFence does not kick then).
-// sa2-nx: the word SA2's CDevice::BlockOnFence (sub_8254D6E8) tests [13232].
-constexpr u32 kDeviceOffsetInKickOff = 13600;
+// sa2-nx: the word SA2's CDevice::BlockOnFence (sub_8254D6E8) tests [13232]. tt-nx: Table Tennis's BlockOnFence
+// (sub_8235AA78) tests 13536, set while BeginTiling collects the tiles' commands (d3d.h kDeviceOffsetCommandBuffer).
+constexpr u32 kDeviceOffsetInKickOff = 13536;
 // Side buffer (0x12C0 bytes) every device gets.
 constexpr u32 kDeviceOffsetSideBuffer = 17136;  // [16728]
 constexpr u32 kSideBufferSize = 0x12C0;
@@ -119,8 +125,9 @@ constexpr u32 kDeviceOffsetCriticalSection1 = 15376;  // [14972]
 constexpr u32 kDeviceOffsetPerfFrequency = 21996;  // [21588]
 constexpr u32 kDeviceOffsetTitleMinusOne = 23380;
 // Import slot holding the address of the kernel's VdGlobalDevice variable.
-// sa2-nx: SA2's (sub_8255CDA0 stores the title device there) [0x820007FC].
-constexpr u32 kVdGlobalDeviceImportSlot = 0x82000710;
+// sa2-nx: SA2's (sub_8255CDA0 stores the title device there) [0x820007FC]. tt-nx: Table Tennis's device init
+// (sub_82366A30) stores it through 0x82000730 (0x82000734 for process type 2, which the game is not).
+constexpr u32 kVdGlobalDeviceImportSlot = 0x82000730;
 
 constexpr u32 kE_OUTOFMEMORY = 0x8007000Eu;
 
@@ -859,10 +866,6 @@ void D3DDevice_RunCommandBuffer_hook(u32 device_va, u32 command_buffer,
 
 // void D3DDevice_Swap(D3DDevice *pDevice, D3DBaseTexture *pFrontBuffer,
 //     const D3DVIDEO_SCALER_PARAMETERS *pParameters) [0x82287590]
-// The frame goes to the render thread, which presents it; the game thread
-// goes on with the next one, waiting only when it is more than
-// render_thread::kMaxFramesAhead ahead.
-constexpr u32 kSa2DeviceOffsetGammaRamp = 15408;  // sa2-nx: SA2's +0x3A9C (the +404 block)
 
 // sa2-nx (2026-10-20): the SDK's core layout (system/xthread.cpp).
 REXCVAR_DEFINE_BOOL(tt_renut_core_layout, true, "TT/Renderer",
@@ -871,7 +874,11 @@ REXCVAR_DEFINE_BOOL(tt_renut_core_layout, true, "TT/Renderer",
                     "core 1), so no game thread time-slices with it. Off: every guest thread on any core, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 /*parameters*/) {
+// tt-nx (step 7e): Swap in two halves around Table Tennis's own Swap (hooked at the end of this file): what goes before
+// the game's Swap, and the frame queued after it. The game's Swap does the device's bookkeeping itself (the front
+// buffer's bind, the fence tags, the swap flags) and ends the frame with a KickOff, whose fence (KickDevice) completes
+// once the render thread gets there.
+uint64_t SwapBegin(u32 device_va) {
   // sa2-nx (2026-10-20, tt_renut_core_layout, the Switch): once, the guest main thread (SA2's game and drawing thread,
   // about a core of work in City Escape) alone on core 0, the other guest threads on cores 1-2 (preferring 2: the
   // render thread is pinned to core 1 at a higher priority). Before, every guest thread could run on any core, and at
@@ -895,34 +902,12 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 /*parameters*/) {
   const uint64_t swap_ordinal = rex::latency::SwapCount();
   FlushDeferredVertices(device_va);
   SnapshotDeltasNewFrame();  // sa2-nx (2026-10-20, tt_renut_snapshot_deltas)
+  return swap_ordinal;
+}
 
-  // What the original does after handing the frame to the video hardware:
-  // count the swap, record the frame's fence tag, and end the frame with a
-  // KickOff, whose fence completes once the render thread gets there.
-  auto *device = GuestPtr<u8>(device_va);
-  if (device) {
-    auto word = [device](u32 offset) -> be_u32 & {
-      return *reinterpret_cast<be_u32 *>(device + offset);
-    };
-    word(d3d::kDeviceOffsetSwapCount) = u32(word(d3d::kDeviceOffsetSwapCount)) + 1;
-    const u32 fence_tag = word(d3d::kDeviceOffsetFenceTag);
-    word(d3d::kDeviceOffsetSwapFenceTag) = fence_tag;
-    word(d3d::kDeviceOffsetPresentFenceTag) = fence_tag;
-    device[d3d::kDeviceOffsetSwapFlags] &= u8(~d3d::kSwapFlagPending);
-    // sa2-nx (2026-10-20): the display gamma ramp SA2's SetGammaRamp keeps in the device (sub_825527D8: +15408, 768
-    // words; N&B's +0x3A9C), which the original Swap writes to the display controller's table, goes to the
-    // scan-out (backend/present.cpp, tt_renut_gamma_ramp).
-    if (REXCVAR_GET(tt_renut_gamma_ramp))
-      Video::SetGammaRamp(device + kSa2DeviceOffsetGammaRamp);
-    // banjo-nx (package 27c): the frame's last vertex and texture fills are read here, before the Swap's fence
-    // completes. They were read at the present, after it: the game, told the frame was done, could rewrite a dynamic
-    // buffer for the next frame first, and the frame's last draws (the composite, the HUD) took the new bytes.
-    banjo::renut_gpu::checks::QueueKickFlush();
-    KickFence(device);
-    // sa2-nx: banjo-nx's banjo_renut_game_gamma (N&B's +0x3A9C) is not taken; SA2's ramp goes to the present above
-    // (tt_renut_gamma_ramp).
-  }
-
+// The frame to the render thread, which presents it; the game thread goes on with the next one, waiting only when it
+// is more than render_thread::kMaxFramesAhead ahead. The front buffer is the texture the game resolved the frame into.
+void SwapQueueFrame(u32 front_buffer, uint64_t swap_ordinal) {
   render_thread::QueueFrame([front_buffer, swap_ordinal] {
     PresentImage image;
     {
@@ -935,7 +920,6 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 /*parameters*/) {
       LatchResolutionScaleLocked();
     }
     MaybeReportMemory();
-    // The front buffer is the texture the game resolved the frame into.
     Video::NotePresentingSwap(swap_ordinal);  // banjo-nx (2026-10-20): the probe's "input -> GPU done"
     Video::Present(image.texture ? &image : nullptr);
     {
@@ -946,9 +930,18 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 /*parameters*/) {
     banjo::display_sync::NotePresented(swap_ordinal);  // banjo-nx (2026-10-19, latency batch 3)
   });
   RunReadyCallbacks();
+}
 
-  // sa2-nx: no ResetAllState (N&B's dirty masks; nothing reads them here: the draws read the device's state, and
-  // SA2's own setters keep marking it).
+// N&B's D3DDevice_Swap natively (native::Swap: N&B's Present). Table Tennis runs its own Swap instead (TtSwap below).
+void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 /*parameters*/) {
+  const uint64_t swap_ordinal = SwapBegin(device_va);
+  auto *device = GuestPtr<u8>(device_va);
+  if (device) {
+    device[d3d::kDeviceOffsetSwapFlags] &= u8(~d3d::kSwapFlagPending);
+    banjo::renut_gpu::checks::QueueKickFlush();
+    KickFence(device);
+  }
+  SwapQueueFrame(front_buffer, swap_ordinal);
   if (device)
     native::RewindRing(native::DeviceAt(device_va));
 }
@@ -1269,140 +1262,108 @@ void SetFence(u32 device_va) {
 } // namespace renut::gpu::native
 
 // ---------------------------------------------------------------------------
-// sa2-nx (2026-10-20): SA2's hooks
+// tt-nx (step 7e): Table Tennis's hooks
 // ---------------------------------------------------------------------------
-// SA2's Direct3D (2.0.21076) is N&B's code with a shifted private layout (d3d.h), so the hooks above run as they are at
-// SA2's addresses (each read from SA2's code; N&B's in brackets). What differs:
-//   - Creation: SA2's own Direct3D_CreateDevice builds a device without hardware (its type-2 path: the device block,
-//     XenonGpu_Initialize and InitializeApiState, natively in N&B's hook), then the title device gets what the
-//     hardware path (sub_8255CDA0) gives it apart from the GPU: critical sections, VdGlobalDevice, a fence word, the
-//     timer frequency, and SA2's own InitializePresentationParameters (sub_8255CB20: the automatic back buffer and
-//     SA2's automatic front buffer, a texture the Present resolves into) and InitializeApiState again, the hardware
-//     path's order.
-//   - The state setters, Clear's and Resolve's device work and the Present stay SA2's code: they write the device's
-//     shadows, which the draws read, and their packets go into the ring sink. Clear and Resolve queue the host work
-//     first (tt_renut_hooks.cpp).
-//   - SA2's ring segment allocator (sub_8254DA90) rewinds the sink like the others.
+// Table Tennis's Direct3D (XDK 2.0.2417) keeps its whole device under Renut's renderer, as sa2-nx keeps SA2's: its own
+// device init (sub_82366A30), state setters, resource creation and locks, Clear, Resolve, tiling and Swap run and write
+// the device's shadow state, which the renderer reads at each draw. Their GPU packets go into the ring sink. The kernel's
+// Vd* calls and the GPU's registers are inert without the emulated GPU (no plugin: MMIO reads are left unset, writes
+// are dropped). What is hooked is the GPU boundary:
+//   - the ring: its start-up (the sink set up first), KickOff, the new segment and the inline data allocation;
+//   - the fences: BlockOnFence (the render thread completes them), CBlocker::Check (every other GPU wait: none waits);
+//   - Swap: the frame queued around the game's own Swap;
+//   - InsertCallback: run once the render thread has read the work before it;
+//   - and in the other files the draws (draw.cpp), Clear, Resolve and tiling (the host work queued, then the game's
+//     code), shader and declaration creation (shader.cpp) and resource teardown (resource.cpp).
+// Addresses from docs/tt-d3d-notes.md and the census run (2026-11-22).
 
-REX_EXTERN(__imp__sub_8254FC10);  // Direct3D_CreateDevice, the original
-REX_EXTERN(__imp__sub_8255CB20);  // D3D::InitializePresentationParameters (CDevice*, D3DPRESENT_PARAMETERS*)
-REX_EXTERN(__imp__sub_8255C150);  // D3D::InitializeApiState (CDevice*)
+REX_EXTERN(__imp__sub_8235AF08);  // the ring start-up, the original
+REX_EXTERN(__imp__sub_8235B750);  // D3DDevice_Swap, the original
 
 namespace {
 
-// HRESULT Direct3D_CreateDevice(UINT Adapter, D3DDEVTYPE DeviceType, void*, DWORD BehaviorFlags,
-//     D3DPRESENT_PARAMETERS*, IDirect3DDevice9 **ppReturnedDeviceInterface) [sub_8254FC10; N&B 0x8264DF28]
-void Sa2CreateDevice(PPCContext &ctx, uint8_t *base) {
-  const u32 device_type = ctx.r4.u32;
-  u32 behavior_flags = ctx.r6.u32;
-  const u32 present_parameters = ctx.r7.u32;
-  const u32 out_va = ctx.r8.u32;
-  const bool title_device = device_type != kDeviceTypeNoHardware;
+// HRESULT ring start-up (sub_8235AF08 (CDevice*, const D3DRING_BUFFER_PARAMETERS*)): the device init's (one call). It
+// allocates the rings and the fence words, writes ME_INIT and kicks. The sink comes first, so its KickOff (hooked) has
+// somewhere to put the ring; afterwards the ring is the sink, and the device the renderer's.
+void TtRingStartup(PPCContext &ctx, uint8_t *base) {
+  const u32 device_va = ctx.r3.u32;
   if (!records::Init()) {
     ctx.r3.u64 = kE_OUTOFMEMORY;
     return;
   }
-  if (!g_ring_sink)
+  if (!g_ring_sink) {
     g_ring_sink = records::AllocPhysicalBlock(kRingSinkSize);
+    if (g_ring_sink)
+      std::memset(GuestPtr<u8>(g_ring_sink), 0, kRingSinkSize);
+  }
   if (!g_ring_data)
     g_ring_data = records::AllocPhysicalBlock(kRingDataSize);
-  const u32 fence_va = records::AllocPhysicalBlock(0x80 + 0x20);
-  if (!g_ring_sink || !g_ring_data || !fence_va) {
-    RGPU_ERROR("Direct3D_CreateDevice: guest allocation failed");
+  if (!g_ring_sink || !g_ring_data) {
+    RGPU_ERROR("Ring start-up: guest allocation failed");
     ctx.r3.u64 = kE_OUTOFMEMORY;
     return;
   }
-  std::memset(GuestPtr<u8>(g_ring_sink), 0, kRingSinkSize);
-  std::memset(GuestPtr<u8>(fence_va), 0, 0x80 + 0x20);
-
-  // SA2's own no-hardware device.
-  ctx.r4.u64 = kDeviceTypeNoHardware;
-  __imp__sub_8254FC10(ctx, base);
-  if (ctx.r3.u32 != 0)
-    return;
-  const u32 device_va = LoadGuestU32(out_va);
+  __imp__sub_8235AF08(ctx, base);
+  const u32 result = ctx.r3.u32;
   native::Device d = native::DeviceAt(device_va);
-  if (!d) {
-    ctx.r3.u64 = kE_OUTOFMEMORY;
+  if (result != 0 || !d) {
+    RGPU_ERROR("Ring start-up of the device at {:#010x} failed ({:#010x})", device_va, result);
     return;
   }
-  u8 *bytes = d.bytes;
-  // Its ring was the side buffer, marked out of memory (sub_8254D040): from here the sink. Fences complete as they
-  // are written until the title device is set up.
-  bytes[kDeviceOffsetFlags2] &= u8(~0x20);
-  bytes[kDeviceOffsetFlags2] |= kDeviceFlagImmediateFences;
-  WriteU32(bytes, kDeviceOffsetFenceCompletion, fence_va);
-  WriteU32(bytes, 11028, fence_va + 0x80);  // the swap's scratch word (SynchronizeToPresentationInterval)
   native::RewindRing(d);
-
-  if (title_device) {
-    RtlInitializeCriticalSection(device_va + kDeviceOffsetCriticalSection0);
-    RtlInitializeCriticalSection(device_va + kDeviceOffsetCriticalSection1);
-    if (const u32 global = LoadGuestU32(kVdGlobalDeviceImportSlot))
-      *GuestPtr<be_u32>(global) = device_va;
-    if (!(behavior_flags & 0x100) && !(behavior_flags & 0x3F000000))
-      behavior_flags |= 0xC000000;
-    WriteU32(bytes, d3d::kDeviceOffsetBehaviorFlags, behavior_flags);
-    WriteU32(bytes, kDeviceOffsetsMinusOne[0], 0xFFFFFFFFu);
-    WriteU32(bytes, kDeviceOffsetsMinusOne[1], 0xFFFFFFFFu);
-    const float frequency = float(KeQueryPerformanceFrequency());
-    d.SetF(kDeviceOffsetPerfFrequency, frequency);
-    d.SetF(kDeviceOffsetPerfFrequency + 4, frequency > 0.0f ? 1.0f / frequency : 0.0f);
-    if (present_parameters) {
-      ctx.r3.u64 = device_va;
-      ctx.r4.u64 = present_parameters;
-      __imp__sub_8255CB20(ctx, base);
-      if (!ctx.r3.u32) {
-        RGPU_ERROR("Direct3D_CreateDevice: InitializePresentationParameters failed");
-        ctx.r3.u64 = kE_OUTOFMEMORY;
-        return;
-      }
-    }
-    ctx.r3.u64 = device_va;
-    __imp__sub_8255C150(ctx, base);
-    native::RewindRing(d);
-    // From here the title device's fences complete on the render thread (KickFence).
-    bytes[kDeviceOffsetFlags2] &= u8(~kDeviceFlagImmediateFences);
-    Video::SetGuestDevice(device_va);
-  }
-  RGPU_INFO("Guest D3D device (type {}) created at {:#010x}", device_type, device_va);
-  ctx.r3.u64 = 0;  // S_OK
+  Video::SetGuestDevice(device_va);
+  RGPU_INFO("Guest D3D device at {:#010x}: ring on the sink, fences at {:#010x}", device_va,
+            d.W(kDeviceOffsetFenceCompletion));
 }
 
-// SA2's ring segment allocator (sub_8254DA90 (CDevice*, DWORD Dwords): KickOffSegment, BeginRingBig and Swap call it
-// for a new segment): the sink again. Non-zero: the callers retry the ring, which has the room.
-u32 Sa2NewSegment_hook(u32 device_va, u32 /*dwords*/) {
+// The new ring segment (sub_8235A150 (CDevice*, DWORD Dwords)): reservations that do not fit after a KickOff
+// (sub_82359AF8) and Swap's end call it. The sink again; its result is the segment (non-zero: the callers go on).
+// Left out: its wait for the fence of the Swap before last (14040 / 14044), which render_thread::QueueFrame paces.
+u32 TtNewSegment_hook(u32 device_va, u32 /*dwords*/) {
   native::Device d = native::DeviceAt(device_va);
   if (!d)
     return 0;
-  d.SetB(kDeviceOffsetFlags2, d.B(kDeviceOffsetFlags2) & u8(~0x20));
   native::RewindRing(d);
   return d.W(native::off::Ring) + 4;
 }
 
-// D3D::SynchronizeToPresentationInterval(CDevice*, BOOL) [sub_825589D8; N&B 0x8228A748]: its packets (the swap
-// callback and the waits) are the GPU's; the swap is pending.
-void Sa2SynchronizeToPresentationInterval_hook(u32 device_va, u32 /*immediate*/) {
-  native::Device d = native::DeviceAt(device_va);
-  if (d)
-    d.SetB(d3d::kDeviceOffsetSwapFlags, d.B(d3d::kDeviceOffsetSwapFlags) | d3d::kSwapFlagPending);
+// void *inline data (sub_8235A088 (CDevice*, DWORD Dwords, DWORD Alignment)): from the segment allocator (the callback
+// at 13636) in the original; Clear's and Resolve's constants, the tile list. Scratch nothing reads.
+u32 TtAllocateInlineData_hook(u32 /*device*/, u32 dwords, u32 alignment) {
+  return RingData(dwords * 4, alignment);
+}
+
+// void CDevice::BlockOnFence(CDevice*, const DWORD *pFence) [sub_8235AA78]: the fence by pointer. As the original:
+// kicked if it is the current one (and the tiles' commands are not being collected), then waited for.
+u32 TtBlockOnFence_hook(u32 device_va, u32 fence_va) {
+  const auto *fence = GuestPtr<const be_u32>(fence_va);
+  if (!fence)
+    return 0;
+  return BlockOnFence_hook(device_va, u32(*fence), 0, 0);
+}
+
+// void D3DDevice_Swap(D3DDevice*, D3DBaseTexture *pFrontBuffer, const D3DVIDEO_SCALER_PARAMETERS*) [sub_8235B750]:
+// the game's own Swap does the device's part (the front buffer, the fence tags, VdSwap into the sink, the KickOff that
+// ends the frame); the frame goes to the render thread after it, the ring back on the sink.
+void TtSwap(PPCContext &ctx, uint8_t *base) {
+  const u32 device_va = ctx.r3.u32, front_buffer = ctx.r4.u32;
+  const uint64_t swap_ordinal = SwapBegin(device_va);
+  __imp__sub_8235B750(ctx, base);
+  SwapQueueFrame(front_buffer, swap_ordinal);
+  native::RewindRing(native::DeviceAt(device_va));
 }
 
 }  // namespace
 
-BANJO_RENUT_HOOK_RAW(sub_8254FC10) {  // Direct3D_CreateDevice [0x8264DF28]
-  Sa2CreateDevice(ctx, base);
+BANJO_RENUT_HOOK_RAW(sub_8235AF08) {  // ring start-up
+  TtRingStartup(ctx, base);
 }
-BANJO_RENUT_HOOK(sub_8254EEE8, D3DDevice_InsertCallback_hook);  // D3DDevice_InsertCallback [0x821FB688]
-BANJO_RENUT_HOOK(sub_825589D8, Sa2SynchronizeToPresentationInterval_hook);  // D3D_SynchronizeToPresentationInterval [0x8228A748]
-BANJO_RENUT_HOOK(sub_8254EBB8, KickOff_hook);  // D3D_CDevice_KickOff [0x82210AB0]
-BANJO_RENUT_HOOK(sub_8254E830, KickOffSegment_hook);  // D3D_CDevice_KickOffSegment [0x822106C8]
-BANJO_RENUT_HOOK(sub_8254EDF8, BeginRingBig_hook);  // D3D_CDevice_BeginRingBig [0x821F7C18]
-BANJO_RENUT_HOOK(sub_8254D4B8, RingBufferDeviceAllocate_hook);  // D3D_RingBufferDeviceAllocate [0x8222D3E0]
-BANJO_RENUT_HOOK_SHARED(sub_8254D9A8, AllocateInlineData_hook);  // D3D_CDevice_AllocateInlineData [0x8222D240]
-BANJO_RENUT_HOOK(sub_8254DA90, Sa2NewSegment_hook);  // SA2's ring segment allocator
-BANJO_RENUT_HOOK(sub_8254EF40, D3DDevice_SetRingBufferParameters_hook);  // D3DDevice_SetRingBufferParameters [0x82657508]
-BANJO_RENUT_HOOK(sub_82558E98, D3DDevice_Swap_hook);  // D3DDevice_Swap [0x82287590]
-BANJO_RENUT_HOOK(sub_8254D6E8, BlockOnFence_hook);  // D3D_CDevice_BlockOnFence [0x8228F558]
-BANJO_RENUT_HOOK_SHARED(sub_8254F400, CBlocker_Check_hook);  // D3D_CBlocker_Check [0x8264DCD0]
-BANJO_RENUT_HOOK(sub_8254ECF8, IsFencePending_hook);  // D3DDevice_IsFencePending [0x8228F650]
+BANJO_RENUT_HOOK(sub_8235A980, KickOff_hook);  // CDevice::KickOff
+BANJO_RENUT_HOOK(sub_8235A150, TtNewSegment_hook);  // the new ring segment
+BANJO_RENUT_HOOK(sub_8235A088, TtAllocateInlineData_hook);  // inline data
+BANJO_RENUT_HOOK(sub_8235AA78, TtBlockOnFence_hook);  // CDevice::BlockOnFence
+BANJO_RENUT_HOOK(sub_823643E0, CBlocker_Check_hook);  // CBlocker::Check
+BANJO_RENUT_HOOK(sub_8235AEB0, D3DDevice_InsertCallback_hook);  // D3DDevice_InsertCallback
+BANJO_RENUT_HOOK_RAW(sub_8235B750) {  // D3DDevice_Swap
+  TtSwap(ctx, base);
+}

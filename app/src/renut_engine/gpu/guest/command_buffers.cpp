@@ -233,9 +233,11 @@ thread_local RecordCache t_record_cache;
 
 void SyncPendingCount() { g_pending_count.store(g_pending_vertices.size(), std::memory_order_release); }
 
-u32 RecordingBuffer(u32 device_va) {
-  const auto *word = GuestPtr<const be_u32>(device_va + d3d::kDeviceOffsetCommandBuffer);
-  return word ? u32(*word) : 0u;
+// tt-nx (step 7e): Table Tennis records no D3D command buffers. Its word at d3d::kDeviceOffsetCommandBuffer is set
+// while BeginTiling collects the tiles' commands, whose draws the renderer draws as they come (once, into targets
+// covering every tile), so no device is ever recording here.
+u32 RecordingBuffer(u32 /*device_va*/) {
+  return 0u;
 }
 
 size_t Reserve(HostCommandBuffer &buffer, size_t size) {
