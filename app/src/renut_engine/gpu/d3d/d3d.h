@@ -2,6 +2,14 @@
  * @file    gpu/d3d/d3d.h
  * @brief   Guest D3D (Xbox 360 XDK) layouts as used by Banjo-Kazooie: Nuts & Bolts.
  *
+ * tt-nx (step 7d): Table Tennis's Direct3D (D3D9LTCG 2.0.2417), from tt-nx's
+ * app/src/tt_d3d_layout.h, which names the function every value was read from.
+ * The constants block and the register packets are N&B's; the resources have a
+ * 12-byte header with an Xbox-style Common word, and the device's head and
+ * private part are Table Tennis's own. N&B's (or SA2's) value is in brackets.
+ * Fields marked "unknown" were not found in Table Tennis's code: the renderer
+ * only reads them on paths Table Tennis does not take (tiling, command buffers).
+ *
  * Offsets come from N&B's own default.xex IDB (typed D3DDevice / D3DConstants /
  * GPU_*PACKET and resource structs); every one is static_asserted. Only fields
  * the renderer reads or maintains are named.
@@ -28,14 +36,18 @@ namespace renut::gpu::d3d {
 // Resources
 // ---------------------------------------------------------------------------
 
-// D3DRESOURCETYPE as N&B's XDK defines it (differs from other XDK versions).
-// Common's low 4 bits hold the base type; the 16+ values are what
-// D3DResource_GetType reports for texture variants.
+// tt-nx: Table Tennis's Common word is the original Xbox's: the reference count
+// in bits 0-15, the type in bits 16-18, the bind count in bits 19-23 (each
+// SetTexture/SetStreamSource/SetIndices/Set*Surface adds 0x80000), bit 24 a
+// resource Direct3D made, bit 31 an index buffer's 32-bit indices or a surface
+// with EDRAM (the resource teardown sub_82352708, the surface create
+// sub_823594E0). Shaders and declarations are objects of their own.
 enum class ResourceType : u32 {
   VertexBuffer = 1,
   IndexBuffer = 2,
   Texture = 3,
   Surface = 4,
+  // Not Common types in Table Tennis's Direct3D (Renut's own records only).
   VertexDeclaration = 5,
   VertexShader = 6,
   PixelShader = 7,
@@ -50,17 +62,24 @@ enum class ResourceType : u32 {
   ArrayTexture = 19,
   LineTexture = 20,
 };
-constexpr u32 kCommonTypeMask = 0xF;
+constexpr u32 kCommonTypeShift = 16;
+constexpr u32 kCommonTypeMask = 0x7;
+constexpr u32 kCommonRefCountMask = 0xFFFF;
+constexpr u32 kCommonBindCountUnit = 0x80000;
+constexpr u32 kCommonD3DCreated = 0x01000000;
+constexpr u32 CommonType(u32 common) {
+  return (common >> kCommonTypeShift) & kCommonTypeMask;
+}
 
+// {Common, Fence, BaseFlush} [N&B's 24 bytes: Common, ReferenceCount, Fence,
+// ReadFence, Identifier, BaseFlush]. Unbinding stores the device's current
+// fence at +4; the surface create sets +8 to 0xFFFF0000, N&B's BaseFlush value.
 struct Resource {
-  be_u32 Common;          // +0x00
-  be_u32 ReferenceCount;  // +0x04
-  be_u32 Fence;           // +0x08
-  be_u32 ReadFence;       // +0x0C
-  be_u32 Identifier;      // +0x10
-  be_u32 BaseFlush;       // +0x14
+  be_u32 Common;     // +0x00
+  be_u32 Fence;      // +0x04
+  be_u32 BaseFlush;  // +0x08
 };
-static_assert(sizeof(Resource) == 24);
+static_assert(sizeof(Resource) == 12);
 
 struct TextureFetchConstant {
   be_u32 dword[6];
@@ -80,39 +99,58 @@ struct VertexFetchConstant {
 };
 static_assert(sizeof(VertexFetchConstant) == 8);
 
-// D3DBaseTexture / D3DTexture / D3DCubeTexture / D3DVolumeTexture / D3DLineTexture.
+// D3DBaseTexture: 40 bytes (CreateTexture sub_823593C0, its header sub_82358FA0;
+// the teardown frees Format.dword[1] and dword[5], the base and mip data).
 struct BaseTexture {
   Resource resource;            // +0x00
-  be_u32 MipFlush;              // +0x18
-  TextureFetchConstant Format;  // +0x1C
+  be_u32 MipFlush;              // +0x0C
+  TextureFetchConstant Format;  // +0x10
 };
-static_assert(sizeof(BaseTexture) == 52);
-static_assert(offsetof(BaseTexture, Format) == 0x1C);
+static_assert(sizeof(BaseTexture) == 40);
+static_assert(offsetof(BaseTexture, Format) == 0x10);
 
+// D3DSurface: 64 bytes (sub_823594E0, which also makes the automatic back and
+// depth buffers). A texture-style fetch constant at +0x10 (its size word holds
+// the dimensions, its format word the GPU format) and the render back-end
+// registers after it [N&B: a 48-byte header with SurfaceDesc at +0x18].
 struct Surface {
-  Resource resource;   // +0x00
-  be_u32 word[6];      // +0x18 union (surface/depth info, size, format)
+  Resource resource;            // +0x00
+  be_u32 MipFlush;              // +0x0C
+  TextureFetchConstant Format;  // +0x10
+  be_u32 EdramSize;             // +0x28 bytes (5120 per tile)
+  be_u32 Unknown2C;             // +0x2C
+  be_u32 SurfaceInfo;           // +0x30 RB_SURFACE_INFO: pitch 0-13, msaa 16-17
+  be_u32 ColorInfo;             // +0x34 RB_COLOR_INFO / RB_DEPTH_INFO: EDRAM base, format at 16
+  be_u32 HiControl;             // +0x38 (depth surfaces: bit 0 owns the HiZ memory)
+  be_u32 Unknown3C;             // +0x3C
 };
-static_assert(sizeof(Surface) == 48);
+static_assert(sizeof(Surface) == 64);
+static_assert(offsetof(Surface, SurfaceInfo) == 0x30);
+static_assert(offsetof(Surface, ColorInfo) == 0x34);
 
+// D3DVertexBuffer: the CPU address and the size, from which the stream flush
+// (sub_82362980) builds the fetch constant [N&B: the fetch constant itself].
 struct VertexBuffer {
-  Resource resource;           // +0x00
-  VertexFetchConstant Format;  // +0x18
+  Resource resource;  // +0x00
+  be_u32 Address;     // +0x0C
+  be_u32 Size;        // +0x10
 };
-static_assert(sizeof(VertexBuffer) == 32);
+static_assert(sizeof(VertexBuffer) == 20);
 
+// D3DIndexBuffer (DrawIndexedVertices sub_82357B30 reads +0x0C).
 struct IndexBuffer {
   Resource resource;  // +0x00
-  be_u32 Address;     // +0x18
-  be_u32 Size;        // +0x1C
+  be_u32 Address;     // +0x0C
+  be_u32 Size;        // +0x10
 };
-static_assert(sizeof(IndexBuffer) == 32);
+static_assert(sizeof(IndexBuffer) == 20);
 
-// D3DVertexShader / D3DPixelShader / D3DVertexDeclaration headers.
+// Renut's own records of shaders and declarations start with a resource
+// header (Table Tennis's objects keep a reference count at +4 instead).
 struct Shader {
   Resource resource;
 };
-static_assert(sizeof(Shader) == 24);
+static_assert(sizeof(Shader) == 12);
 
 // The microcode container handed to CreateVertexShader / CreatePixelShader
 // (same layout XenosRecomp's shader.h reads).
@@ -223,112 +261,130 @@ struct ControlPacket {
 };
 static_assert(sizeof(ControlPacket) == 48);
 
-// Public D3DDevice (0x2B00 bytes in N&B's XDK) followed by the CDevice-private
-// tail of the allocation Direct3D_CreateDevice makes: 0x6080 bytes in SA2's
-// (sub_8254FC10 allocates 24704, aligned 128; N&B 0x5E00).
-constexpr u32 kDeviceAllocSize = 0x6080;
+// tt-nx: Table Tennis's device, 0x5080 bytes (sub_82359A98 allocates it for
+// the game's device set-up sub_8214F648, aligned 128) [SA2 0x6080, N&B 0x5E00].
+// The head differs from N&B's (the ring first, the dirty masks after it, 97
+// render states); the constants at 0x480 and the register packets are N&B's,
+// the packets 1088 bytes later, after the fence block.
+constexpr u32 kDeviceAllocSize = 0x5080;
 constexpr u32 kDeviceAlignment = 0x80;
+constexpr u32 kRenderStates = 97;  // InitializeApiState sub_82366300 [101]
 
 struct Device {
-  be_u64 m_Pending[5];                // +0x0000  D3DTAGCOLLECTION dirty masks
-  be_u64 m_Predicated_PendingMask2;   // +0x0028
-  be_u32 m_pRing;                     // +0x0030
-  be_u32 m_pRingLimit;                // +0x0034
-  be_u32 m_pRingGuarantee;            // +0x0038
-  be_u32 m_ReferenceCount;            // +0x003C
-  be_u32 m_SetRenderStateCall[101];   // +0x0040
-  be_u32 m_SetSamplerStateCall[20];   // +0x01D4
-  be_u32 m_GetRenderStateCall[101];   // +0x0224
-  be_u32 m_GetSamplerStateCall[20];   // +0x03B8
+  be_u32 m_pRing;                     // +0x0000 [0x30] every packet writer compares it with +8
+  be_u32 Unknown0004;                 // +0x0004 (perhaps m_pRingGuarantee [0x38])
+  be_u32 m_pRingLimit;                // +0x0008 [0x34] KickOff (sub_8235A980) past it
+  be_u32 m_ReferenceCount;            // +0x000C [0x3C] the device init stores 1
+  be_u64 m_Pending[5];                // +0x0010 [0x00] D3DTAGCOLLECTION dirty masks
+  u8 pad_0038[0x60 - 0x38];           // +0x0038
+  be_u32 m_SetRenderStateCall[kRenderStates];   // +0x0060 [0x040]
+  be_u32 m_SetSamplerStateCall[20];   // +0x01E4 [0x1D4]
+  be_u32 m_GetRenderStateCall[kRenderStates];   // +0x0234 [0x224]
+  be_u32 m_GetSamplerStateCall[20];   // +0x03B8 [same]
   u8 pad_0408[0x480 - 0x408];         // +0x0408
-  Constants m_Constants;              // +0x0480
-  be_f32 m_ClipPlanes[6][4];          // +0x2820
-  DestinationPacket m_DestinationPacket;  // +0x2880
-  WindowPacket m_WindowPacket;        // +0x28C0
-  ValuesPacket m_ValuesPacket;        // +0x28CC
-  ProgramPacket m_ProgramPacket;      // +0x2920
-  ControlPacket m_ControlPacket;      // +0x2934
-  u8 m_TessellatorPacket[84];         // +0x2964
-  u8 m_MiscPacket[152];               // +0x29B8
-  u8 m_PointPacket[32];               // +0x2A50
-  u8 m_MaxAnisotropy[26];             // +0x2A70
-  u8 m_ZFilter[26];                   // +0x2A8A
-  u8 pad_2AA4[0x2B00 - 0x2AA4];       // +0x2AA4
-  u8 private_[kDeviceAllocSize - 0x2B00];  // +0x2B00  CDevice private state
+  Constants m_Constants;              // +0x0480 [same]
+  be_f32 m_ClipPlanes[6][4];          // +0x2820 [same] (unknown: not checked in Table Tennis's code)
+  u8 private_2880[11456 - 0x2880];    // +0x2880 the fence and thread block (10376-10600) and more
+  DestinationPacket m_DestinationPacket;  // +11456 [0x2880]
+  WindowPacket m_WindowPacket;        // +11520 [0x28C0]
+  ValuesPacket m_ValuesPacket;        // +11532 [0x28CC]
+  ProgramPacket m_ProgramPacket;      // +11616 [0x2920]
+  ControlPacket m_ControlPacket;      // +11636 [0x2934]
+  u8 m_TessellatorPacket[84];         // +11684 [0x2964]
+  u8 m_MiscPacket[152];               // +11768 [0x29B8]
+  u8 m_PointPacket[32];               // +11920 [0x2A50]
+  u8 private_11952[kDeviceAllocSize - 11952];  // +11952 bound objects and the rest
 };
 static_assert(sizeof(Device) == kDeviceAllocSize);
-static_assert(offsetof(Device, m_pRing) == 0x30);
-static_assert(offsetof(Device, m_ReferenceCount) == 0x3C);
-static_assert(offsetof(Device, m_SetRenderStateCall) == 0x40);
-static_assert(offsetof(Device, m_SetSamplerStateCall) == 0x1D4);
-static_assert(offsetof(Device, m_GetRenderStateCall) == 0x224);
+static_assert(offsetof(Device, m_pRing) == 0);
+static_assert(offsetof(Device, m_pRingLimit) == 8);
+static_assert(offsetof(Device, m_ReferenceCount) == 12);
+static_assert(offsetof(Device, m_Pending) == 16);
+static_assert(offsetof(Device, m_SetRenderStateCall) == 0x60);
+static_assert(offsetof(Device, m_SetSamplerStateCall) == 0x1E4);
+static_assert(offsetof(Device, m_GetRenderStateCall) == 0x234);
 static_assert(offsetof(Device, m_GetSamplerStateCall) == 0x3B8);
 static_assert(offsetof(Device, m_Constants) == 0x480);
-static_assert(offsetof(Device, m_ClipPlanes) == 0x2820);
-static_assert(offsetof(Device, m_DestinationPacket) == 0x2880);
-static_assert(offsetof(Device, m_WindowPacket) == 0x28C0);
-static_assert(offsetof(Device, m_ValuesPacket) == 0x28CC);
-static_assert(offsetof(Device, m_ProgramPacket) == 0x2920);
-static_assert(offsetof(Device, m_ControlPacket) == 0x2934);
-static_assert(offsetof(Device, m_TessellatorPacket) == 0x2964);
-static_assert(offsetof(Device, m_MiscPacket) == 0x29B8);
-static_assert(offsetof(Device, m_PointPacket) == 0x2A50);
-static_assert(offsetof(Device, m_MaxAnisotropy) == 0x2A70);
-static_assert(offsetof(Device, m_ZFilter) == 0x2A8A);
+static_assert(offsetof(Device, m_DestinationPacket) == 11456);
+static_assert(offsetof(Device, m_WindowPacket) == 11520);
+static_assert(offsetof(Device, m_ValuesPacket) == 11532);
+static_assert(offsetof(Device, m_ProgramPacket) == 11616);
+static_assert(offsetof(Device, m_ControlPacket) == 11636);
+static_assert(offsetof(Device, m_TessellatorPacket) == 11684);
+static_assert(offsetof(Device, m_MiscPacket) == 11768);
+static_assert(offsetof(Device, m_PointPacket) == 11920);
+// Packet offsets the renderer compares as ranges.
+constexpr u32 kDeviceOffsetDestinationPacket = 11456;
+constexpr u32 kDeviceOffsetWindowPacket = 11520;
+constexpr u32 kDeviceOffsetTessellatorPacket = 11684;
+// PA_SU_VTX_CNTL, the misc packet's third word (register 0x2302) [N&B 0x29C0].
+constexpr u32 kDeviceOffsetVtxCntl = 11768 + 8;
+// SetViewport (sub_82355ED0): the D3DVIEWPORT9, X, Y, Width, Height as DWORDs,
+// MinZ and MaxZ floats [N&B: floats at 0x3168].
+constexpr u32 kDeviceOffsetViewport = 12808;
+// SetTexture (sub_82359940) clamps slot n's mip range with these [N&B's
+// m_MaxAnisotropy / m_ZFilter at 0x2A70 / 0x2A8A, right after the point packet].
+constexpr u32 kDeviceOffsetSamplerBytesA = 12046;  // u8[26]
+constexpr u32 kDeviceOffsetSamplerBytesB = 12072;  // u8[26]
 
-// CDevice-private fields Direct3D_CreateDevice initialises (byte offsets into
-// the allocation, from its decompilation at 0x8264DF28).
-// sa2-nx: SA2's sub_8255C808 and sub_8254FC10 (N&B 10888, 10892, 23980).
-constexpr u32 kDeviceOffsetCreationThreadId = 11016;  // GetCurrentThreadId()
-constexpr u32 kDeviceOffsetIsTitleProcess = 11020;    // KeGetCurrentProcessType() == 2
-constexpr u32 kDeviceOffsetBehaviorFlags = 24392;     // Direct3D_CreateDevice arg 4
+// CDevice-private fields (byte offsets into the allocation).
+constexpr u32 kDeviceOffsetCreationThreadId = 10376;  // the device init sub_82366A30 [SA2 11016]
+constexpr u32 kDeviceOffsetIsTitleProcess = 10380;    // sub_82366A30, KeGetCurrentProcessType [SA2 11020]
+constexpr u32 kDeviceOffsetBehaviorFlags = 20592;     // the game's device set-up sub_8214F648 [SA2 24392]
 
-// Bound objects the Set* calls store in the CDevice-private area (guest VAs).
-// sa2-nx: SA2's "is the resource bound" test (sub_825498C8) reads every one of
-// these but the strides (sub_82565758, BeginVertices). N&B's in brackets.
-constexpr u32 kDeviceOffsetVertexDeclaration = 12240;  // SetVertexDeclaration [0x2E2C]
-constexpr u32 kDeviceOffsetIndexBuffer = 12812;        // SetIndices [0x3094]
-constexpr u32 kDeviceOffsetRenderTargets = 12816;      // SetRenderTarget, [4] [0x3098]
-constexpr u32 kDeviceOffsetDepthStencil = 12832;       // SetDepthStencilSurface [0x30A8]
-constexpr u32 kDeviceOffsetStreamSources = 12836;      // SetStreamSource, [16] [0x30AC]
-constexpr u32 kDeviceOffsetStreamStrides = 12904;      // SetStreamSource, u8[16], stride / 4 [0x30F0]
-constexpr u32 kDeviceOffsetTextures = 12920;           // SetTexture, [kTextureFetchSlots] [0x3100]
-constexpr u32 kDeviceOffsetPixelShader = 13068;        // SetPixelShader [0x3194]
-constexpr u32 kDeviceOffsetVertexShader = 13072;       // SetVertexShader [0x3198]
-// In m_TessellatorPacket, which holds registers 0x2280 on: VGT_HOS_CNTL
-// (tessellation mode in bits 0-1: 0 discrete, 1 continuous, 2 adaptive) and
-// the float VGT_HOS_MAX_TESS_LEVEL / VGT_HOS_MIN_TESS_LEVEL.
-constexpr u32 kDeviceOffsetTessellationControl = 0x2978;
-constexpr u32 kDeviceOffsetMaxTessellationLevel = 0x297C;
-constexpr u32 kDeviceOffsetMinTessellationLevel = 0x2980;
-// Tile predication mask of the draws that follow, ~0 for none
-// (D3DDevice_SetPredication 0x8222AA18 and SetCommandBufferPredication
-// 0x82658678). Bits 2i and 2i+1 run the commands in tile i's pass of
-// predicated tiling (Z and render).
-// sa2-nx: 13084 by the +376 of the fields around it (N&B 0x31A4); SA2 never
-// tiles, and the renderer reads it only while tiling (PredicatedTile).
-constexpr u32 kDeviceOffsetPredication = 13084;
-// D3DCommandBuffer being recorded (BeginCommandBuffer sets, End clears).
-// sa2-nx: SA2's AllocateInlineData (sub_8254D9A8) reads it (N&B 13516).
-constexpr u32 kDeviceOffsetCommandBuffer = 13920;
-// The leading part of the device the draw, clear and resolve paths read (up
-// to and including kDeviceOffsetPredication); a copy of it stands in for the
-// device when a recorded command buffer is replayed.
-constexpr u32 kDeviceSnapshotSize = 13088;  // sa2-nx (N&B 0x31A8)
+// Bound objects the Set* calls store (guest VAs).
+constexpr u32 kDeviceOffsetVertexDeclaration = 11408;  // SetVertexDeclaration sub_82357400 [SA2 12240]
+constexpr u32 kDeviceOffsetIndexBuffer = 12532;        // SetIndices sub_82356210 [SA2 12812]
+constexpr u32 kDeviceOffsetRenderTargets = 12536;      // SetRenderTarget, [4] [SA2 12816]
+constexpr u32 kDeviceOffsetDepthStencil = 12552;       // SetDepthStencilSurface sub_823565F8 [SA2 12832]
+// SetStreamSource (sub_82356118): stream n at 12556 + 8 n = {offset, vertex
+// buffer} [SA2 12836: a pointer array]. Read with StreamSourceOffset.
+constexpr u32 kDeviceOffsetStreamSources = 12556;
+constexpr u32 kStreamSourceStride = 8;
+constexpr u32 StreamSourceOffset(u32 stream) {
+  return kDeviceOffsetStreamSources + stream * kStreamSourceStride + 4;
+}
+constexpr u32 kDeviceOffsetStreamStrides = 12688;      // u8[16], stride / 4 [SA2 12904]
+constexpr u32 kDeviceOffsetTextures = 12704;           // SetTexture sub_82359940, [26] [SA2 12920]
+constexpr u32 kDeviceOffsetPixelShader = 12944;        // SetPixelShader sub_82356F50 [SA2 13068]
+constexpr u32 kDeviceOffsetVertexShader = 12948;       // SetVertexShader sub_82357240 [SA2 13072]
+// In m_TessellatorPacket (registers 0x2280 on): VGT_HOS_CNTL and the float
+// VGT_HOS_MAX_TESS_LEVEL / VGT_HOS_MIN_TESS_LEVEL; N&B's place in the packet.
+constexpr u32 kDeviceOffsetTessellationControl = 11684 + 0x14;
+constexpr u32 kDeviceOffsetMaxTessellationLevel = 11684 + 0x18;
+constexpr u32 kDeviceOffsetMinTessellationLevel = 11684 + 0x1C;
+// Tile predication mask of the draws that follow, ~0 for none. Unknown in
+// Table Tennis: 12952, after the shaders as N&B's 0x31A4 is (low). The
+// renderer reads it only while tiling.
+constexpr u32 kDeviceOffsetPredication = 12952;
+// D3DCommandBuffer being recorded: KickOff (sub_8235A980) does nothing while
+// it is set [SA2 13920] (medium).
+constexpr u32 kDeviceOffsetCommandBuffer = 13536;
+// The leading part of the device the draw, clear and resolve paths read (to
+// past the bound shaders and the predication mask); a copy of it stands in for
+// the device when a recorded command buffer is replayed.
+constexpr u32 kDeviceSnapshotSize = 12960;
 static_assert(kDeviceOffsetVertexShader + 4 <= kDeviceSnapshotSize);
 static_assert(kDeviceOffsetPredication + 4 <= kDeviceSnapshotSize);
-// m_pRing the inline end of BeginVertices / BeginIndexedVertices restores.
-// sa2-nx: SA2's BeginVertices (sub_82565758) stores it, and the game's 11
-// inline ends load it (N&B 0x3484).
-constexpr u32 kDeviceOffsetVerticesRingEnd = 13844;
-// Swap bookkeeping (D3DDevice_Swap 0x82287590; SA2's sub_82558E98, which
-// also sets the pending flag in SynchronizeToPresentationInterval sub_825589D8).
-constexpr u32 kDeviceOffsetSwapCount = 16968;        // [0x40B0]
-constexpr u32 kDeviceOffsetFenceTag = 11036;         // current fence tag [0x2A9C]
-constexpr u32 kDeviceOffsetSwapFenceTag = 11056;     // fence tag at the last Swap [0x2AB0]
-constexpr u32 kDeviceOffsetPresentFenceTag = 15344;  // fence tag of the last presented frame [0x3A5C]
-constexpr u32 kDeviceOffsetSwapFlags = 11069;        // [0x2ABD]
-constexpr u8 kSwapFlagPending = 0x10;
+// m_pRing the inline end of BeginVertices restores. Unknown in Table Tennis
+// (no BeginVertices found yet).
+constexpr u32 kDeviceOffsetVerticesRingEnd = 0;
+// Swap bookkeeping (Swap sub_8235B750, SynchronizeToPresentationInterval
+// sub_8235B5E0). The swap count and the swap / present fence tags are not
+// found yet: Swap writes 13992 (the shown surface), 14040 / 14044 (a fence
+// pair), 20472, 20548 (+2 a swap) and 20584, the candidates.
+constexpr u32 kDeviceOffsetFrontBuffer = 13992;
+constexpr u32 kDeviceOffsetSwapCount = 20548;        // low [SA2 16968]
+constexpr u32 kDeviceOffsetFenceTag = 10396;         // current fence tag [SA2 11036]
+constexpr u32 kDeviceOffsetSwapFenceTag = 14040;     // low [SA2 11056]
+constexpr u32 kDeviceOffsetPresentFenceTag = 14044;  // low [SA2 15344]
+constexpr u32 kDeviceOffsetSwapFlags = 10433;        // [SA2 11069]
+constexpr u8 kSwapFlagPending = 0x40;                // [0x10]
+constexpr u32 kDeviceOffsetPresentationInterval = 13788;  // D3DPRESENT_PARAMETERS at 13736, +52
+// The automatic surfaces the device init's presentation set-up (sub_82366530) makes.
+constexpr u32 kDeviceOffsetAutoDepthStencil = 13972;
+constexpr u32 kDeviceOffsetAutoFrontBuffer = 13976;
+constexpr u32 kDeviceOffsetAutoBackBuffer = 13980;
 
 constexpr u32 kMaxStreams = 16;
 constexpr u32 kMaxRenderTargets = 4;
@@ -338,22 +394,41 @@ constexpr u32 StreamFetchIndex(u32 stream) {
   return kVertexFetchConstants - 1 - stream;
 }
 
-// Common bits of an index buffer: bit 31 32-bit indices, 29-30 endian mode.
+// Common bits of an index buffer: bit 31 32-bit indices. tt-nx: the endian
+// mode is not in Common: DrawIndexedVertices (sub_82357B30) sends 8-in-32 for
+// 32-bit indices and 8-in-16 for 16-bit ones [N&B: Common bits 29-30].
 constexpr u32 kIndexBufferCommon32Bit = 0x80000000u;
 constexpr u32 IndexBufferEndian(u32 common) {
-  return (common >> 29) & 3;
+  return (common & kIndexBufferCommon32Bit) ? 2u : 1u;
 }
 
-// D3DSURFACE after its Resource header (SetSurfaceHeader 0x82655A40).
+// What the renderer reads of a surface, in N&B's words (D3DSURFACE after its
+// Resource header, SetSurfaceHeader 0x82655A40). tt-nx: made from Table
+// Tennis's header by ReadSurfaceDesc: Size in N&B's packing from the fetch
+// constant's size word, Format the GPU format from its format word (the low 6
+// bits of a D3DFORMAT, all the renderer reads of it).
 struct SurfaceDesc {
-  be_u32 SurfaceInfo;  // +0x18 RB_SURFACE_INFO: pitch 0-13, msaa 16-17
-  be_u32 ColorInfo;    // +0x1C RB_COLOR_INFO / RB_DEPTH_INFO: EDRAM base, format at 16
-  be_u32 HiControl;    // +0x20
-  be_u32 Size;         // +0x24 (height - 1) << 3 | (width - 1) << 18
-  be_u32 Format;       // +0x28 D3DFORMAT
-  be_u32 EdramSize;    // +0x2C bytes (5120 per tile)
+  be_u32 SurfaceInfo;  // RB_SURFACE_INFO: pitch 0-13, msaa 16-17
+  be_u32 ColorInfo;    // RB_COLOR_INFO / RB_DEPTH_INFO: EDRAM base, format at 16
+  be_u32 HiControl;
+  be_u32 Size;         // (height - 1) << 3 | (width - 1) << 18
+  be_u32 Format;       // D3DFORMAT (here only its GPU format bits)
+  be_u32 EdramSize;    // bytes (5120 per tile)
 };
 static_assert(sizeof(SurfaceDesc) == 24);
+
+inline SurfaceDesc ReadSurfaceDesc(const Surface &surface) {
+  SurfaceDesc desc;
+  const u32 size = surface.Format.dword[2];
+  const u32 width_minus_1 = size & 0x1FFF, height_minus_1 = (size >> 13) & 0x1FFF;
+  desc.SurfaceInfo = u32(surface.SurfaceInfo);
+  desc.ColorInfo = u32(surface.ColorInfo);
+  desc.HiControl = u32(surface.HiControl);
+  desc.Size = (height_minus_1 << 3) | (width_minus_1 << 18);
+  desc.Format = u32(surface.Format.dword[1]) & 0x3F;
+  desc.EdramSize = u32(surface.EdramSize);
+  return desc;
+}
 
 inline u32 SurfaceWidth(u32 size) {
   return ((size >> 18) & 0x3FFF) + 1;

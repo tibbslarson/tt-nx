@@ -29,7 +29,7 @@ namespace tt::renut {
 
 // The delta chain's chunks (queued.cpp, which asserts the same): the device's first 0x780 bytes in 30 chunks of 64,
 // then the tail from 0x2780 to the snapshot's end; chunk i is bit i % 64 of word i / 64.
-constexpr uint32_t kMarkHeadEnd = 0x780, kMarkTailBegin = 0x2780, kMarkSnapshotEnd = 13088;
+constexpr uint32_t kMarkHeadEnd = 0x780, kMarkTailBegin = 0x2780, kMarkSnapshotEnd = 12960;  // tt-nx: d3d::kDeviceSnapshotSize
 constexpr uint32_t kMarkHeadChunks = kMarkHeadEnd / 64;
 
 struct ChunkBits {

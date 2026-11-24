@@ -270,7 +270,7 @@ u32 CreateShaderRecord(const be_u32 *function, bool pixel) {
     return 0;
   const auto type = pixel ? d3d::ResourceType::PixelShader : d3d::ResourceType::VertexShader;
   shader->x360.resource.Common = kCommonD3DCreated | u32(type);
-  shader->x360.resource.ReferenceCount = 1u;
+  shader->x360.resource.Common = u32(shader->x360.resource.Common) | 1u;  // tt-nx: the reference count is in Common
 
   shader->hash = HashShaderContainer(container);
   shader->entry = FindShaderEntry(shader->hash);
@@ -400,7 +400,7 @@ u32 D3DDevice_CreateVertexDeclaration_hook(rex::MappedPtr<GuestVertexElement> el
     return 0;
   declaration->x360.resource.Common =
       kCommonD3DCreated | u32(d3d::ResourceType::VertexDeclaration);
-  declaration->x360.resource.ReferenceCount = 1u;
+  declaration->x360.resource.Common = u32(declaration->x360.resource.Common) | 1u;  // tt-nx: as above
 
   const GuestVertexElement *element = elements;
   for (u32 i = 0; i < 64 && u32(element[i].Type) != kDeclTypeUnused; ++i)

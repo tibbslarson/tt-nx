@@ -396,9 +396,12 @@ HostSurface *GetHostSurfaceLocked(u32 surface_va) {
   // Targets made before the first Swap are of the configured scale too.
   if (!g_resolution_latched)
     LatchResolutionScaleLocked();
-  const auto *desc = GuestPtr<const d3d::SurfaceDesc>(surface_va + sizeof(d3d::Resource));
-  if (!desc)
+  // tt-nx: Table Tennis's surface header, read into N&B's words (d3d::ReadSurfaceDesc).
+  const auto *header = GuestPtr<const d3d::Surface>(surface_va);
+  if (!header)
     return nullptr;
+  const d3d::SurfaceDesc desc_words = d3d::ReadSurfaceDesc(*header);
+  const d3d::SurfaceDesc *desc = &desc_words;
 
   const bool memo = banjo::renut_gpu::CpuMemosOn();
   SurfaceMemo &m = g_surface_memo[(surface_va * 0x9E3779B1u) >> 26];

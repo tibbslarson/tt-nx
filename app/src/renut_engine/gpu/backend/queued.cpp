@@ -73,10 +73,12 @@ REXCVAR_DEFINE_BOOL(tt_renut_snapshot_deltas_verify, false, "TT/Renderer",
                     "counts the draws whose rebuilt device differs from it in any byte (the 10 s \"[renut] device "
                     "snapshots\" line)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(tt_renut_setter_marks, true, "TT/Renderer",
+REXCVAR_DEFINE_BOOL(tt_renut_setter_marks, false, "TT/Renderer",
                     "Renut's renderer (tt_renut_snapshot_deltas): a draw of the chain compares only the device chunks "
                     "marked since the previous one (gpu/tt_setter_marks.h: by the Direct3D setters that store without "
-                    "a dirty tag, by the dirty tags pending, and the vertex declaration's) instead of all 40. Off: all")
+                    "a dirty tag, by the dirty tags pending, and the vertex declaration's) instead of all of them. "
+                    "tt-nx: off, since its marks (tt_setter_marks_tags.h) are SA2's setters' and Table Tennis has no "
+                    "setter hooks yet. Off: all")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(tt_renut_setter_marks_check, true, "TT/Renderer",
                     "Renut's renderer (tt_renut_setter_marks): every 32nd draw of the chain (every draw with "
@@ -325,7 +327,9 @@ constexpr u32 DeltaChunkSize(u32 i) {
 // swap flags: the hooks read and write them on the live device). Their chunks are not compared; the render thread's
 // device keeps them as the frame's whole copy had them.
 constexpr u32 kDeltaUnreadEnd = kDeltaVertexF - 0x300;  // 0x480: the fetch constants' start
-constexpr u32 kDeltaPrivateUnreadBegin = 11008, kDeltaPrivateUnreadEnd = 12224;
+// tt-nx: Table Tennis's private block after the clip planes, up to the vertex declaration (its fence and thread block at
+// 10376-10600 among it; the packets come after it, at 11456).
+constexpr u32 kDeltaPrivateUnreadBegin = 10368, kDeltaPrivateUnreadEnd = 11392;
 constexpr bool DeltaChunkRead(u32 i) {
   const u32 at = DeltaChunkOffset(i);
   return !(at < kDeltaUnreadEnd || (at >= kDeltaPrivateUnreadBegin && at + 64 <= kDeltaPrivateUnreadEnd));
@@ -348,7 +352,7 @@ constexpr DeltaChunkList MakeDeltaChunkList(bool narrow) {
 }
 constexpr DeltaChunkList kDeltaAllChunks = MakeDeltaChunkList(false);
 constexpr DeltaChunkList kDeltaReadChunks = MakeDeltaChunkList(true);
-static_assert(kDeltaReadChunks.count == 40);
+static_assert(kDeltaReadChunks.count < kDeltaChunks);
 // sa2-nx (2026-10-28, tt_renut_setter_marks): the same lists as chunk masks (bit i % 64 of word i / 64), and the
 // chunks every draw compares whatever the marks say: the vertex declaration's (0x2FC0, set inline without a tag).
 constexpr tt::renut::ChunkBits MakeDeltaChunkMask(const DeltaChunkList &l) {
@@ -362,7 +366,7 @@ constexpr tt::renut::ChunkBits kDeltaReadMask = MakeDeltaChunkMask(kDeltaReadChu
 constexpr tt::renut::ChunkBits kMarksAlways = tt::renut::MarkBits(d3d::kDeviceOffsetVertexDeclaration, 4);
 static_assert(tt::renut::kMarkHeadChunks == kDeltaHeadChunks && tt::renut::kMarkTailBegin == kDeltaTailBegin &&
               tt::renut::kMarkSnapshotEnd == d3d::kDeviceSnapshotSize);
-static_assert(kMarksAlways.w[0] == uint64_t(1) << 63 && kMarksAlways.w[1] == 0);  // chunk 63: 0x2FC0
+static_assert((kMarksAlways.w[0] | kMarksAlways.w[1]) != 0);  // tt-nx: the vertex declaration at 11408
 // Whether device byte 'at' is one the render thread reads (the verify mode compares those).
 constexpr bool DeltaByteRead(u32 at) {
   return !(at < kDeltaUnreadEnd || (at >= kDeltaPrivateUnreadBegin && at < kDeltaPrivateUnreadEnd));

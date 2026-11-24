@@ -1394,7 +1394,7 @@ ViewportState ComputeViewport(const GuestDevice &device, const Targets &t) {
   key[8] = dev.m_WindowPacket.WindowOffset;
   key[9] = dev.m_WindowPacket.WindowScissorTL;
   key[10] = dev.m_WindowPacket.WindowScissorBR;
-  key[11] = device.U32(0x29C0);
+  key[11] = device.U32(d3d::kDeviceOffsetVtxCntl);
   key[12] = u32(one_tile) | (banjo::renut_gpu::HalfPixelOffsetOn() ? 2u : 0u);
   key[13] = one_tile ? u32(tile.x1) : 0;
   key[14] = one_tile ? u32(tile.y1) : 0;
@@ -1470,7 +1470,7 @@ ViewportState ComputeViewportSlow(const GuestDevice &device, const Targets &t) {
   // positions are the host's plus half a pixel, as Xenia offsets the viewport (draw_util). Without it everything drew
   // half a pixel up-left; the depth of field's 320x180 passes, whose blur taps are one-sided, shifted their result a
   // whole texel: the orange halo above Kazooie's crest. Not in the scissor (whole pixels).
-  const float pixel_center = (banjo::renut_gpu::HalfPixelOffsetOn() && !(device.U32(0x29C0) & 1)) ? 0.5f : 0.0f;
+  const float pixel_center = (banjo::renut_gpu::HalfPixelOffsetOn() && !(device.U32(d3d::kDeviceOffsetVtxCntl) & 1)) ? 0.5f : 0.0f;
   // SetViewport's rectangle back from its scale and offset: x = offset - scale
   // and width = 2 * scale; y = offset + scale and height = -2 * scale (the
   // scale is negative: y goes down).
@@ -2589,12 +2589,13 @@ StreamSource GetStreamSource(const GuestDevice &device, const DrawCall &call,
   // Read through the vertex buffer's CPU address, where the game wrote it,
   // when the fetch constant is the one SetStreamSource made from that buffer
   // (its GPU address plus the stream offset).
-  if (const auto *vb = GuestPtr<const d3d::VertexBuffer>(
-          device.U32(d3d::kDeviceOffsetStreamSources + stream * 4))) {
-    const u32 cpu_base = u32(vb->Format.dword[0]) & ~3u;
+  // tt-nx: Table Tennis's streams are {offset, buffer} pairs and its vertex buffer header holds the CPU address and
+  // the size (d3d.h).
+  if (const auto *vb = GuestPtr<const d3d::VertexBuffer>(device.U32(d3d::StreamSourceOffset(stream)))) {
+    const u32 cpu_base = u32(vb->Address) & ~3u;
     const u32 gpu_base = d3d::CpuToGpuAddress(cpu_base);
     if (cpu_base >= 0x20000000u && gpu_address >= gpu_base &&
-        gpu_address - gpu_base < (u32(vb->Format.dword[1]) & 0x3FFFFFCu)) {
+        gpu_address - gpu_base < (u32(vb->Size) & 0x3FFFFFCu)) {
       src.cpu_address = cpu_base + (gpu_address - gpu_base);
       src.data = GuestPtr<const u8>(src.cpu_address);
     }
@@ -4073,10 +4074,11 @@ void SurfaceDescWords(u32 va, u32 out[3]) {
   out[0] = out[1] = out[2] = 0;
   if (!va)
     return;
-  if (const auto *desc = GuestPtr<const d3d::SurfaceDesc>(va + sizeof(d3d::Resource))) {
-    out[0] = desc->Size;
-    out[1] = desc->SurfaceInfo;
-    out[2] = desc->Format;
+  if (const auto *header = GuestPtr<const d3d::Surface>(va)) {
+    const d3d::SurfaceDesc desc = d3d::ReadSurfaceDesc(*header);  // tt-nx: Table Tennis's surface header
+    out[0] = desc.Size;
+    out[1] = desc.SurfaceInfo;
+    out[2] = desc.Format;
   }
 }
 
@@ -4193,7 +4195,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   const ChainHint &chain = g_chain_hint;
   Targets targets;
   bool targets_reused = false;
-  if (targets_reuse_on && chain.seq && chain.seq == g_targets_reuse.seq + 1 && !ChainChanged(chain, 12816, 12835) &&
+  if (targets_reuse_on && chain.seq && chain.seq == g_targets_reuse.seq + 1 && !ChainChanged(chain, d3d::kDeviceOffsetRenderTargets, d3d::kDeviceOffsetDepthStencil + 3) &&
       g_targets_reuse.epoch == SurfaceEpochLocked()) {
     targets_reused = true;
     for (u32 i = 0; targets_reused && i <= d3d::kMaxRenderTargets; ++i) {
@@ -4317,7 +4319,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   };
   static TexturesReuse treuse;
   bool textures_reused = targets_reuse_on && chain.seq && chain.seq == treuse.seq + 1 && treuse.mask == texture_mask &&
-                         !ChainChanged(chain, 1152, 1775) && !ChainChanged(chain, 12920, 13023) &&
+                         !ChainChanged(chain, 1152, 1775) && !ChainChanged(chain, d3d::kDeviceOffsetTextures, d3d::kDeviceOffsetTextures + 4 * d3d::kTextureFetchSlots - 1) &&
                          treuse.frame == TextureFrameLocked() && treuse.epoch == g_texture_epoch &&
                          treuse.depth_epoch == g_depth_epoch && treuse.depth == targets.depth;
   for (u32 r = 0; textures_reused && r < d3d::kTextureFetchSlots; ++r) {
@@ -4420,8 +4422,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   // targets' sizes and scale, the tiles and the replay's predication.
   ViewportState viewport;
   const bool viewport_reused =
-      targets_reuse_on && chain.seq && chain.seq == g_viewport_reuse.seq + 1 && !ChainChanged(chain, 10432, 10599) &&
-      !ChainChanged(chain, 0x29C0, 0x29C3) && !ChainChanged(chain, d3d::kDeviceOffsetPredication,
+      targets_reuse_on && chain.seq && chain.seq == g_viewport_reuse.seq + 1 && !ChainChanged(chain, d3d::kDeviceOffsetWindowPacket, d3d::kDeviceOffsetTessellatorPacket - 1) &&
+      !ChainChanged(chain, d3d::kDeviceOffsetVtxCntl, d3d::kDeviceOffsetVtxCntl + 3) && !ChainChanged(chain, d3d::kDeviceOffsetPredication,
                                                           d3d::kDeviceOffsetPredication + 3) &&
       g_viewport_reuse.width == targets.width && g_viewport_reuse.height == targets.height &&
       g_viewport_reuse.guest_width == targets.guest_width && g_viewport_reuse.guest_height == targets.guest_height &&
@@ -4641,7 +4643,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   const ShaderCacheEntry *const ps_entry = ps ? ps->entry : nullptr;
   const int ab_off = banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed);
   const uint64_t surface_epoch = SurfaceEpochLocked();
-  bool reused = reuse_on && hint.seq && hint.seq == reuse.seq + 1 && !ChainChanged(hint, 10112, 10599) &&
+  bool reused = reuse_on && hint.seq && hint.seq == reuse.seq + 1 && !ChainChanged(hint, 10112, 10367) && !ChainChanged(hint, d3d::kDeviceOffsetDestinationPacket, d3d::kDeviceOffsetTessellatorPacket - 1) &&
                 reuse.vs_entry == vs->entry && reuse.ps_entry == ps_entry &&
                 reuse.layout_hash == declaration->layout_hash && reuse.primitive == call.primitive &&
                 reuse.per_instance == geometry.per_instance && reuse.alpha_test_func == sc.alpha_test_func &&
@@ -5447,8 +5449,10 @@ void ClearStateLocked(const u8 *device_state, u32 flags, const ClearRect *rect,
 
   // D3D clamps clears to the viewport (CDevice viewport floats at 0x3168).
   ClearRect r = rect ? *rect : ClearRect{0, 0, int32_t(targets.width), int32_t(targets.height)};
-  const float vx = device.F32(0x3168), vy = device.F32(0x316C);
-  const float vw = device.F32(0x3170), vh = device.F32(0x3174);
+  // tt-nx: Table Tennis's SetViewport (sub_82355ED0) keeps the D3DVIEWPORT9 at 12808, its X, Y, Width and Height as
+  // DWORDs [N&B: floats at 0x3168].
+  const float vx = float(device.U32(d3d::kDeviceOffsetViewport)), vy = float(device.U32(d3d::kDeviceOffsetViewport + 4));
+  const float vw = float(device.U32(d3d::kDeviceOffsetViewport + 8)), vh = float(device.U32(d3d::kDeviceOffsetViewport + 12));
   if (vw > 0.0f && vh > 0.0f) {
     int32_t vx2 = int32_t(vx + vw), vy2 = int32_t(vy + vh);
     // A target grown for tiling: D3D bounds the viewport by the tile-sized
