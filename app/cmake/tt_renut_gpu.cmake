@@ -17,11 +17,25 @@ if(NOT EXISTS "${CMAKE_SOURCE_DIR}/thirdparty/reblue-XenosRecomp/thirdparty/dxc-
     message(FATAL_ERROR "No DXC for Renut's shaders: run  python tools/fetch_dxc.py  first")
 endif()
 
-# The game's shaders as containers Renut's translator reads (tools/tt_shader_containers.py makes them from the shader
-# capture run, step 7a/7b). A normal variable, so it shadows gpu.cmake's cache entry. An empty folder builds a renderer
-# without game shaders (every draw is then skipped, and logged once per shader).
+# The game's shaders for Renut's translator. A normal variable, so it shadows gpu.cmake's cache entry. An empty folder
+# builds a renderer without game shaders (every draw is then skipped, and logged once per shader).
 set(RENUT_SHADER_DUMP_DIR "${CMAKE_SOURCE_DIR}/../out/renut_shader_dump")
 file(MAKE_DIRECTORY "${RENUT_SHADER_DUMP_DIR}")
+# Seeded from the shader capture run (out/tt_shader_capture, step 7a): the containers as the game made them, which the
+# translator rewrites itself (XenosRecomp/tt_v14_container.h). Shaders a later run finds missing are added by Renut's
+# own capture (renut_shader_capture_dir, next to the executable), which the build copies in here too.
+file(GLOB _tt_captured "${CMAKE_SOURCE_DIR}/../out/tt_shader_capture/[pv]s_*.bin")
+foreach(_tt_shader IN LISTS _tt_captured)
+    get_filename_component(_tt_name "${_tt_shader}" NAME)
+    if(NOT EXISTS "${RENUT_SHADER_DUMP_DIR}/${_tt_name}")
+        file(COPY "${_tt_shader}" DESTINATION "${RENUT_SHADER_DUMP_DIR}")
+    endif()
+endforeach()
+list(LENGTH _tt_captured _tt_count)
+if(_tt_count EQUAL 0)
+    message(WARNING "No shaders in out/tt_shader_capture: Renut will draw nothing until the shader capture run "
+                    "(docs/building.md, 7a) has been done")
+endif()
 set(RENUT_ASSETS_DIR "${CMAKE_SOURCE_DIR}/../assets/game_root" CACHE PATH "Game files (default.xex)")
 
 # Renut's XenosRecomp is built as an ExternalProject (gpu.cmake): it gets this build's whole host toolchain, not only

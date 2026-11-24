@@ -4,6 +4,7 @@
 #ifdef RENUT_RECOMP
 #include "banjo_pred_select.h"
 #include "banjo_bool_spec.h"
+#include "tt_v14_container.h"  // tt-nx (step 7b)
 #include <atomic>
 // banjo-nx: rewritten shaders (BANJO_HLSL_OVERRIDE) that fell back to their own text.
 static std::atomic<size_t> banjoOverrideFallbacks{0};
@@ -115,6 +116,9 @@ int main(int argc, char** argv)
     {
         std::vector<std::unique_ptr<uint8_t[]>> files;
         std::map<XXH64_hash_t, RecompiledShader> shaders;
+#ifdef RENUT_RECOMP
+        std::vector<std::unique_ptr<std::vector<uint8_t>>> convertedContainers;  // tt-nx (step 7b)
+#endif
 
         for (auto& file : std::filesystem::recursive_directory_iterator(input))
         {
@@ -159,6 +163,37 @@ int main(int argc, char** argv)
 #endif
                     i += dataSize;
                 }
+#ifdef RENUT_RECOMP
+                // tt-nx (step 7b): Table Tennis's older containers (tt_v14_container.h), rewritten into the layout
+                // above and keyed by the original's hash, the one the renderer computes at CreateVertexShader/
+                // CreatePixelShader.
+                else if (size_t v14Size = tt_v14::ContainerSize(fileData.get() + i, fileSize - i))
+                {
+                    XXH64_hash_t hash = XXH3_64bits(fileData.get() + i, v14Size);
+                    auto shader = shaders.try_emplace(hash);
+                    if (shader.second)
+                    {
+                        auto converted = std::make_unique<std::vector<uint8_t>>();
+                        if (tt_v14::Convert(fileData.get() + i, *converted))
+                        {
+                            shader.first->second.data = converted->data();
+                            std::string stem = file.path().stem().string();
+                            if (containerIndex > 0)
+                                stem += fmt::format(".{}", containerIndex);
+                            shader.first->second.sourceName = std::move(stem);
+                            convertedContainers.emplace_back(std::move(converted));
+                        }
+                        else
+                        {
+                            fmt::println("{}: a 2.0.2417 shader container in a layout not seen before, skipped",
+                                file.path().string());
+                            shaders.erase(shader.first);
+                        }
+                    }
+                    ++containerIndex;
+                    i += v14Size;
+                }
+#endif
                 else
                 {
                     i += sizeof(uint32_t);

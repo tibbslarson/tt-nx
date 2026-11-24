@@ -255,7 +255,10 @@ u32 CreateShaderRecord(const be_u32 *function, bool pixel) {
     return 0;
   const auto *container = reinterpret_cast<const uint8_t *>(function);
   const auto *header = reinterpret_cast<const d3d::ShaderContainer *>(container);
-  if ((u32(header->flags) & 0xFFFFFF00u) != 0x102A1100u) {
+  // tt-nx (step 7b): Table Tennis's shaders are 2.0.2417 containers (flags 0x102A0E0x), which the translator
+  // rewrites and keys by this same hash (XenosRecomp/tt_v14_container.h).
+  const u32 container_flags = u32(header->flags) & 0xFFFFFF00u;
+  if (container_flags != 0x102A1100u && container_flags != 0x102A0E00u) {
     RGPU_ERROR("Create{}Shader: not a shader container (flags {:08X})", pixel ? "Pixel" : "Vertex",
                u32(header->flags));
     return 0;
