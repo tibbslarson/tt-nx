@@ -28,13 +28,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The 15 functions whose original PowerPC code has a "b ." halt (the non-LTO optimised build, 2026-10-06). Optimisation
 # may duplicate a halt instruction (the LTO build has two adjacent ones in sub_828DB988 and sub_8293FA08), so the check
 # is by function: a branch-to-self anywhere else is a polling loop that lost its barrier.
-KNOWN_HALTS = []  # tt-nx: not listed yet (see the module docstring)
+# tt-nx (2026-11-25, checked against the generated code of the non-LTO build):
+#   sub_823DA138 (loc_823DA188), sub_82410420 (loc_82410814), sub_82434100 (loc_824342C4, loc_824343F4,
+#   loc_82434504): a literal PowerPC "b ." in the guest code.
+#   sub_821771D0: a next-odd-prime search whose guest loop never ends for an input of 3 (r11 == r4 sends it back
+#   with r4 unchanged); GCC folds that path into "b .". Guest behaviour, not a polling loop.
+#   sub_82444D20 needs no entry: it calls sub_82434100 five times and is accepted through chain_to.
+KNOWN_HALTS = ['sub_823DA138', 'sub_82410420', 'sub_82434100', 'sub_821771D0']
 DEVKITA64 = next((d + '/devkitA64/bin/' for d in (os.environ.get('DEVKITPRO', ''), 'C:/devkitPro', '/opt/devkitpro')
                   if d and os.path.isdir(d + '/devkitA64/bin')), 'C:/devkitPro/devkitA64/bin/')
 # Vector fmla/fmls that are the guest's own fused multiply-adds, not contraction: two scalar std::fma (fmadds) of the
 # generated code that GCC's SLP vectorizer packed into one 2-lane double fmla (each lane is still one fused operation,
 # rounded to float afterwards as before, so the results are bit-identical). Function -> count, with the evidence.
-KNOWN_VECTOR_FMA = {}  # tt-nx: none known yet
+# tt-nx: sub_82350BF0 has five back-to-back pairs std::fma(f12, f12, f31) / std::fma(f13, f13, f30) (sums of
+# squares); the NRO has 5 "fmla v31.2d, v30.2d, v30.2d" and 10 fewer scalar fmadd than the 33 std::fma (2026-11-25).
+KNOWN_VECTOR_FMA = {'__imp__sub_82350BF0': 5}
 EXE = '.exe' if os.name == 'nt' else ''
 
 

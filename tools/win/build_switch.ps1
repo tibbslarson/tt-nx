@@ -15,6 +15,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $PSScriptRoot 'env.ps1')  # VS CMake and Ninja on PATH (the compilers come from the toolchain file)
 # devkitPro's installer exports DEVKITPRO as an MSYS path (/opt/devkitpro) that Windows CMake cannot open.
 $devkitpro = if ($env:DEVKITPRO -and (Test-Path $env:DEVKITPRO)) { $env:DEVKITPRO } else { 'C:/devkitPro' }
+# The toolchain file reads $env:DEVKITPRO for libnx's switch.specs, so hand it the Windows path too.
+$env:DEVKITPRO = $devkitpro
 $build = Join-Path $root 'out\nx'
 
 # tt-nx builds without Mesa's NVK driver (REXGLUE_SWITCH_NO_NVK): the SDK and plume still want an "NVK SDK" folder for
