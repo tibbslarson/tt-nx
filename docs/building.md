@@ -179,10 +179,18 @@ Windows PC, in PowerShell from `C:\dev\tt-nx` with `. .\tools\win\env.ps1` loade
 In devkitPro's MSYS2 (`C:\devkitPro\msys2\usr\bin\bash.exe -l`):
 
 ```sh
-pacman -S --needed switch-dev deko3d switch-zlib switch-zstd make zstd git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+pacman -S --needed switch-dev deko3d switch-zlib switch-libzstd make zstd git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
 ```
 
-`switch-dev` is the compiler and libnx; the MinGW clang, CMake and Ninja build the two PC tools of the shader chain.
+`switch-dev` is the compiler and libnx; the MinGW clang, CMake and Ninja build the two PC tools of the shader chain
+(uam builds its command line tool only with MinGW). devkitPro's MSYS2 has no `[clang64]` repository by default: add
+
+```ini
+[clang64]
+Server = https://mirror.msys2.org/mingw/clang64/
+```
+
+to `C:\devkitPro\msys2\etc\pacman.conf` and run `pacman -Sy` first.
 
 ### 8b. The game's shaders for deko3d
 
