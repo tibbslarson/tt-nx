@@ -6,9 +6,10 @@
 # Windows PC (steps 4-5 of the plan), from the repository root inside tools\win\env.ps1:
 #   cmake --preset win-pc -S app
 #   cmake --build out/pc
-# Nintendo Switch (step 9) comes later, with sa2-nx's toolchain file tools/switch/cmake/switch-devkitA64.cmake.
+# Nintendo Switch (step 8): tools\win\build_switch.ps1 (docs/building.md, section 8), with sa2-nx's toolchain file
+# tools/switch/cmake/switch-devkitA64.cmake. The console build always draws with Renut's renderer on deko3d.
 #
-# Structure from sa2-nx (app/CMakeLists.txt), cut down to the emulated-GPU build.
+# Structure from sa2-nx (app/CMakeLists.txt), cut down.
 
 cmake_minimum_required(VERSION 3.25)
 project(tabletennis LANGUAGES CXX)
@@ -94,6 +95,10 @@ target_include_directories(tabletennis PRIVATE src)
 # cmake/tt_renut_gpu.cmake), chosen at boot with tt_renderer = "renut"; the emulated GPU stays the default. Off by
 # default while it is brought up (docs/tt-renut.md, step 7f).
 option(TT_RENUT_RENDERER "Link Renut's Direct3D-level renderer (tt_renderer = renut)" OFF)
+if(REXGLUE_PLATFORM_SWITCH)
+    # The console has no other renderer (no Vulkan driver for the emulated GPU in tt-nx's NROs).
+    set(TT_RENUT_RENDERER ON CACHE BOOL "Link Renut's Direct3D-level renderer (tt_renderer = renut)" FORCE)
+endif()
 if(TT_RENUT_RENDERER)
     if(TT_SHADER_CAPTURE OR TT_D3D_CENSUS)
         message(FATAL_ERROR "TT_RENUT_RENDERER hooks the functions TT_SHADER_CAPTURE and TT_D3D_CENSUS hook: turn those off")
@@ -116,4 +121,45 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(${target} PRIVATE -ffp-contract=off -fno-strict-aliasing)
         endif()
     endforeach()
+endif()
+
+# Nintendo Switch (step 8; sa2-nx's app/CMakeLists.txt, cut down).
+if(REXGLUE_PLATFORM_SWITCH)
+    # Link-time optimisation of the game code and the app (sa2-nx's; nfsmw-nx / UnleashedRecomp-NX): faster on the
+    # console, but the link alone takes 15-30 minutes. Off for the first builds, while the port is brought up.
+    option(TT_SWITCH_LTO "Link-time optimisation of the game code and the app (Switch)" OFF)
+    set(TT_SWITCH_LTO_JOBS "4" CACHE STRING "Parallel LTRANS jobs of the Switch LTO link")
+    # xxHash's default memory access is a strict-aliasing violation that LTO builds turned into garbage keys
+    # (nfsmw-nx).
+    target_compile_definitions(tabletennis PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
+    if(TT_SWITCH_LTO)
+        foreach(target tabletennis_recomp tabletennis)
+            if(TARGET ${target})
+                target_compile_options(${target} PRIVATE -flto -fno-fat-lto-objects)
+            endif()
+        endforeach()
+        # The link repeats the floating-point rules: the LTRANS stage must not fuse what the compile stage kept apart.
+        target_link_options(tabletennis PRIVATE -flto=${TT_SWITCH_LTO_JOBS} -flto-partition=balanced
+                                                -ffp-contract=off -fno-strict-aliasing)
+    endif()
+    message(STATUS "tt-nx: Switch build, LTO ${TT_SWITCH_LTO}, no Vulkan driver ${REXGLUE_SWITCH_NO_NVK}")
+
+    # The Switch build's fixed settings, compiled in (src/tt_app.h BuiltInConfig): app/tt_switch_defaults.toml. The
+    # SD card's tabletennis.toml holds the player's options and overrides these key by key; it is written next to the
+    # NRO from app/tt_switch.toml when there is none (src/tt_app.h DefaultConfigFile).
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tt_switch_defaults.toml" TT_BUILTIN_CONFIG)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tt_switch.toml" TT_PLAYER_CONFIG)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tt_switch_defaults.toml" "${CMAKE_CURRENT_SOURCE_DIR}/tt_switch.toml")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/tt_builtin_config.h.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/builtin_config/tt_builtin_config.h" @ONLY)
+    target_include_directories(tabletennis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/builtin_config")
+    target_compile_definitions(tabletennis PRIVATE TT_BUILTIN_CONFIG=1)
+
+    # The homebrew menu's entry: name, author, version and icon (app/icon.jpg, 256x256 JPEG).
+    rexglue_switch_add_nro(tabletennis
+        NAME "Table Tennis NX"
+        AUTHOR "tt-nx"
+        VERSION "0.1.0"
+        ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")
 endif()

@@ -1,0 +1,10 @@
+# Table Tennis NX: your settings (sdmc:/switch/tt-nx/tabletennis.toml). Each key overrides the build's own setting.
+# Delete this file to get the defaults back.
+
+# The log: sdmc:/switch/tt-nx/logs/. "info" while the port is being brought up; "off" makes it a little faster.
+log_level = "info"
+log_to_file = true
+
+# The render height in handheld and docked mode (720 is the game's own; docked 1080 renders above it).
+tt_render_height_handheld = 720
+tt_render_height_docked = 1080

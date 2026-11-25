@@ -168,6 +168,52 @@ Without `--tt_renderer=renut` the same program draws with the emulated GPU as be
 draws nothing, quit it and send `out\pc_build.log` and the log from `out\pc` (the `logs` folder). Shaders the game
 uses that the capture run missed are saved next to the program and go into the next build.
 
+## 8. The Nintendo Switch build
+
+The console build always draws with Renut's renderer on deko3d and links no Vulkan driver. Everything below runs on the
+Windows PC, in PowerShell from `C:\dev\tt-nx` with `. .\tools\win\env.ps1` loaded. It needs the 7f build in `out\pc`
+(with `-DTT_RENUT_RENDERER=ON`).
+
+### 8a. devkitPro packages (once)
+
+In devkitPro's MSYS2 (`C:\devkitPro\msys2\usr\bin\bash.exe -l`):
+
+```sh
+pacman -S --needed switch-dev deko3d switch-zlib switch-zstd make zstd git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+```
+
+`switch-dev` is the compiler and libnx; the MinGW clang, CMake and Ninja build the two PC tools of the shader chain.
+
+### 8b. The game's shaders for deko3d
+
+```powershell
+powershell -File tools\win\run.ps1 out\deko3d_shaders.log "powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_deko3d_shaders.ps1"
+```
+
+The first run builds SPIRV-Cross and uam for the PC (`out\deko3d_tools`). Then it translates the shaders of
+`out\renut_shader_dump` to SPIR-V, to GLSL for the console's shader compiler, and packs them with Renut's shader cache
+into `app\out\renut_switch`. Run it again whenever the PC build gained shaders.
+
+### 8c. The NRO
+
+```powershell
+powershell -File tools\win\run.ps1 out\nx_build.log "powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_switch.ps1"
+```
+```powershell
+python tools\check_switch_build.py
+```
+
+The NRO is `out\nx\tabletennis.nro`. `-Lto` builds with link-time optimisation (faster on the console, a much longer
+link); `-Reconfigure` configures `out\nx` again.
+
+### 8d. The SD card
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\package_switch.ps1 -IncludeGame
+```
+
+Copy `out\nx\sdcard\switch\tt-nx` to `sdmc:/switch/tt-nx`. `docs/switch-testing.md` says how to start it.
+
 ## Known gaps (on purpose, for now)
 
 These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the

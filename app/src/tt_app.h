@@ -17,6 +17,10 @@
 
 // Step 7: Renut's Direct3D-level renderer (src/renut_engine/gpu, from reNut by masterspike52 through banjo-nx and
 // sa2-nx), chosen at boot with tt_renderer = "renut". The emulated Xenos GPU stays the default and the reference.
+#if defined(TT_BUILTIN_CONFIG)
+#include "tt_builtin_config.h"  // generated from app/tt_switch_defaults.toml and app/tt_switch.toml (CMake, Switch)
+#endif
+
 #if TT_RENUT_RENDERER
 #include <functional>
 #include <optional>
@@ -31,6 +35,22 @@ class TtApp : public rex::ReXApp {
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
     return std::unique_ptr<TtApp>(new TtApp(ctx, "tabletennis", PPCImageConfig));
+  }
+
+  // The Switch build's settings (sa2-nx's): compiled-in defaults, and the player's file when there is none.
+  std::string_view BuiltInConfig() const override {
+#if defined(TT_BUILTIN_CONFIG)
+    return kTtBuiltInConfig;
+#else
+    return {};
+#endif
+  }
+  std::string_view DefaultConfigFile() const override {
+#if defined(TT_BUILTIN_CONFIG)
+    return kTtPlayerConfig;
+#else
+    return {};
+#endif
   }
 
   void OnPostInitLogging() override {

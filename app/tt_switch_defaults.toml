@@ -1,0 +1,14 @@
+# The Switch build's fixed settings, compiled into the NRO (src/tt_app.h BuiltInConfig). The SD card's
+# tabletennis.toml (app/tt_switch.toml) overrides any of them key by key.
+
+# Renut's Direct3D-level renderer on deko3d: the console's only renderer (the NRO links no Vulkan driver).
+tt_renderer = "renut"
+renut_gpu_backend = "deko3d"
+
+# The game reads near address 0 (the PC recomp's setting; also src/tt_app.h's default).
+protect_zero = false
+
+# The game files: sdmc:/switch/tt-nx/game_root.nxpack (tools\win\package_switch.ps1 -IncludeGame), or a game_root
+# folder there, which the console packs on its first boot.
+asset_pack = true
+asset_pack_build = true

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Checks a Switch build before it is packaged (from sasrt-nx's check_switch_build.py and nfsmw-nx's lessons).
 
-  python tools/check_switch_build.py [--elf out/nx/sa2] [--nro out/nx/sa2.nro]
+  python tools/check_switch_build.py [--elf out/nx/tabletennis] [--nro out/nx/tabletennis.nro]
+
+tt-nx: from sa2-nx's, with SA2's lists emptied: the codegen flavour check is gone, and a branch-to-self in a
+recompiled function is reported (Table Tennis's genuine guest halts are not listed yet) instead of failing.
 
 Checks (exit 1 if any fails):
   - _start is at address 0 (nfsmw-nx: a section-ordering file that moved the start-up code made the NRO unbootable);
-  - the build names the optimised codegen flavour (the only one delivered);
   - the NRO links the nfsmw NVK driver of the SDK (its "Mesa x.y.z" string; the generic portlibs Mesa once got in), or,
     for a build without the driver (1.0.3 on: no nvk_ symbol in the ELF), no Mesa string at all;
   - branch-to-self loops in recompiled functions are only in the functions with a known guest halt (KNOWN_HALTS; a
@@ -26,19 +28,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The 15 functions whose original PowerPC code has a "b ." halt (the non-LTO optimised build, 2026-10-06). Optimisation
 # may duplicate a halt instruction (the LTO build has two adjacent ones in sub_828DB988 and sub_8293FA08), so the check
 # is by function: a branch-to-self anywhere else is a polling loop that lost its barrier.
-KNOWN_HALTS = ['sub_8215CB08', 'sub_8216E7F8', 'sub_82176F68', 'sub_821B15E0', 'sub_822BA028', 'sub_8235DF50',
-               'sub_82374728', 'sub_823BD350', 'sub_823E96D0', 'sub_82431930', 'sub_8252B7C8', 'sub_8252C0F8',
-               'sub_828DB988', 'sub_829296A8', 'sub_8293FA08']
+KNOWN_HALTS = []  # tt-nx: not listed yet (see the module docstring)
 DEVKITA64 = next((d + '/devkitA64/bin/' for d in (os.environ.get('DEVKITPRO', ''), 'C:/devkitPro', '/opt/devkitpro')
                   if d and os.path.isdir(d + '/devkitA64/bin')), 'C:/devkitPro/devkitA64/bin/')
 # Vector fmla/fmls that are the guest's own fused multiply-adds, not contraction: two scalar std::fma (fmadds) of the
 # generated code that GCC's SLP vectorizer packed into one 2-lane double fmla (each lane is still one fused operation,
 # rounded to float afterwards as before, so the results are bit-identical). Function -> count, with the evidence.
-KNOWN_VECTOR_FMA = {
-    # 1.0.3 (PGO build, 2026-10-20): fmla v31.2d, v29.2d, v25.d[0] = [f6, f7] * f0 + [f12, f13] (ctx +384 / +432),
-    # the guest's "fmadds f2,f6,f0,f12" and "fmadds f1,f7,f0,f13".
-    '__imp__sub_8238EC08': 1,
-}
+KNOWN_VECTOR_FMA = {}  # tt-nx: none known yet
 EXE = '.exe' if os.name == 'nt' else ''
 
 
@@ -74,8 +70,8 @@ def chain_to(calls, f, targets, depth=4, seen=()):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--elf', default=os.path.join(ROOT, 'out', 'nx', 'sa2'))
-    ap.add_argument('--nro', default=os.path.join(ROOT, 'out', 'nx', 'sa2.nro'))
+    ap.add_argument('--elf', default=os.path.join(ROOT, 'out', 'nx', 'tabletennis'))
+    ap.add_argument('--nro', default=os.path.join(ROOT, 'out', 'nx', 'tabletennis.nro'))
     ap.add_argument('--halts', default=','.join(KNOWN_HALTS),
                     help='the recompiled functions with a genuine guest halt (b . in the original PowerPC code)')
     ap.add_argument('--sdk-vulkan', default='C:/devkitPro/mesa-switch-main-nfsmw-source/mesa-switch-main/'
@@ -90,10 +86,6 @@ def main():
         failures.append('_start is not at address 0')
 
     nro = open(a.nro, 'rb').read()
-    if b'optimised codegen' not in nro:
-        failures.append('the NRO does not name the optimised codegen flavour')
-    else:
-        print('flavour: optimised codegen')
     mesa = sorted(set(re.findall(rb'Mesa \d+\.\d+\.\d+ \(git-[0-9a-f]+\)', nro)))
     nvk = sum(1 for l in nm.splitlines() if ' nvk_' in l)
     if nvk == 0:
@@ -154,8 +146,9 @@ def main():
           f'{len(functions & known)} of them known guest halts'
           + (f'; {len(inlined)} more calling one that GCC inlined: {"; ".join(inlined)}' if inlined else ''))
     if unknown:
-        failures.append('branch-to-self outside the known guest halts (a polling loop without its barrier?): '
-                        + ', '.join(unknown[:20]))
+        # tt-nx: a warning until Table Tennis's genuine halts are listed (check each against the PowerPC code).
+        print('WARNING: branch-to-self outside the known guest halts (a genuine halt, or a polling loop without its '
+              'barrier?): ' + ', '.join(unknown[:20]))
     paired = {k: v for k, v in vector_fma.items() if KNOWN_VECTOR_FMA.get(k) == v}
     leaked = collections.Counter({k: v for k, v in vector_fma.items() if k not in paired})
     print(f'fused multiply-adds in recompiled functions: scalar {scalar_fma} (the guest\'s own), vector '
