@@ -43,6 +43,20 @@ namespace rex::runtime {
 #endif
 
 static void InvalidFunctionTrap(PPCContext& ctx, uint8_t* base) {
+  // tt-nx (2026-11-25): a call through a null pointer returns 0 instead of aborting, like the generated pch of
+  // Table-Tennis-Rockstar-PC (its native_edits.json). On the Switch the game calls slot 72 of the member at +72 of
+  // the object made by sub_822BFBC8 (vtable 0x82066F84) from sub_8236A7D8 before that member is set; with r3 = 0
+  // the caller's loop does nothing and the call is made again on a later frame. Logged the first few times.
+  if (ctx.last_indirect_target == 0) {
+    static int logged = 0;
+    if (logged < 8) {
+      ++logged;
+      REXSYS_WARN("Skipped a call through a null pointer (returning to 0x{:08X}){}", static_cast<uint32_t>(ctx.lr),
+                  logged == 8 ? "; not logged again" : "");
+    }
+    ctx.r3.u64 = 0;
+    return;
+  }
 #if REX_PLATFORM_SWITCH
   // tt-nx (2026-11-25): which call site and which object, before the abort. ctx.lr is the return address the
   // generated code set just before the indirect call.
