@@ -677,6 +677,9 @@ void DumpGuestCrashContext(uint8_t* virtual_membase) {
   }
 }
 }  // namespace
+
+// tt-nx (2026-11-25): the same report for the invalid-call trap (function_dispatcher.cpp), which has no fault.
+void DumpGuestCrashContextForTrap(uint8_t* virtual_membase) { DumpGuestCrashContext(virtual_membase); }
 #endif
 
 bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> global_lock_locked_once,

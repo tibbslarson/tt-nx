@@ -34,7 +34,24 @@ FunctionDispatcher* GetBoundFunctionDispatcher() {
 
 }  // namespace
 
-static void InvalidFunctionTrap(PPCContext& ctx, uint8_t* /*base*/) {
+#if REX_PLATFORM_SWITCH
+}  // namespace rex::runtime
+namespace rex::memory {
+void DumpGuestCrashContextForTrap(uint8_t* virtual_membase);  // xmemory.cpp
+}  // namespace rex::memory
+namespace rex::runtime {
+#endif
+
+static void InvalidFunctionTrap(PPCContext& ctx, uint8_t* base) {
+#if REX_PLATFORM_SWITCH
+  // tt-nx (2026-11-25): which call site and which object, before the abort. ctx.lr is the return address the
+  // generated code set just before the indirect call.
+  REXSYS_ERROR("Invalid indirect call to 0x{:08X} from the call returning to 0x{:08X}", ctx.last_indirect_target,
+               static_cast<uint32_t>(ctx.lr));
+  rex::memory::DumpGuestCrashContextForTrap(base);
+#else
+  (void)base;
+#endif
   REX_FATAL("Call to invalid or unregistered function at guest address 0x{:08X}",
             ctx.last_indirect_target);
 }
