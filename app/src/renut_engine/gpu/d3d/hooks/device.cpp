@@ -616,8 +616,10 @@ u32 BlockOnFence_hook(u32 device_va, u32 fence, u32 /*type*/, u32 /*no_kick*/) {
     if (!render_thread::WaitForFenceProgress(std::chrono::milliseconds(2)))
       break;  // no render thread: nothing would complete it
   }
-  renut::frame_stats::OnGameThreadWait(
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waiting).count());
+  const double waited_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waiting).count();
+  renut::frame_stats::OnGameThreadWait(waited_ms);
+  renut::frame_stats::NoteWaitKind(1, waited_ms);  // tt-nx
   return 0;
 }
 

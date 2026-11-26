@@ -118,6 +118,30 @@ void OnGameThreadWait(double ms) {
   s.wait_sum += ms;
 }
 
+namespace {
+std::mutex g_wait_mutex;
+WaitTotals g_waits;
+}  // namespace
+
+void NoteWaitKind(int kind, double ms) {
+  std::lock_guard lock(g_wait_mutex);
+  if (kind == 0) {
+    g_waits.swap_ms += ms;
+    ++g_waits.swap_n;
+  } else {
+    g_waits.fence_ms += ms;
+    g_waits.fence_max_ms = std::max(g_waits.fence_max_ms, ms);
+    ++g_waits.fence_n;
+  }
+}
+
+WaitTotals TakeWaits() {
+  std::lock_guard lock(g_wait_mutex);
+  WaitTotals t = g_waits;
+  g_waits = {};
+  return t;
+}
+
 Snapshot Get() {
   State& s = S();
   std::lock_guard lock(s.mutex);

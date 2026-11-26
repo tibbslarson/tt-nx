@@ -42,6 +42,15 @@ void OnRenderThreadFrame(double busy_ms);
 // thread (Swap's frame pacing, fence waits), for the CPU time to leave out.
 void OnGameThreadWait(double ms);
 
+// tt-nx (2026-11-26): the same waits by kind, for the 10-second report: 0 = Swap waiting for the render thread (frames
+// ahead), 1 = a fence wait (BlockOnFence, any guest thread). Totals since the last TakeWaits.
+void NoteWaitKind(int kind, double ms);
+struct WaitTotals {
+    double swap_ms = 0.0, fence_ms = 0.0, fence_max_ms = 0.0;
+    unsigned long long swap_n = 0, fence_n = 0;
+};
+WaitTotals TakeWaits();
+
 Snapshot Get();
 
 } // namespace renut::frame_stats

@@ -35,6 +35,7 @@
 #include <rex/logging.h>
 
 #include "renut_engine/gpu/backend/queued.h"
+#include "renut_engine/perf/frame_stats.h"  // tt-nx: TakeWaits
 #include "renut_engine/display_sync.h"  // sa2-nx (2026-10-20): banjo_display_sync
 #include "renut_engine/gpu/guest/guest_memory.h"
 
@@ -120,6 +121,14 @@ void NoteRelease(Clock::time_point arrived, Clock::time_point released, bool lat
                 Ms(released - s.since) / 1000.0, s.frames, s.work_ms / double(s.frames), s.work_max_ms,
                 s.sleep_ms / double(s.frames), s.late,
                 s.held ? fmt::format("; {} released a refresh later (tt_renut_queue_drain)", s.held) : std::string());
+  // tt-nx (2026-11-26): where the guest threads waited for the renderer in these 10 s: is the frame long because the
+  // game waits for the render thread / GPU, or because its own threads are busy (or wait for each other)?
+  if (s.frames) {
+    const auto w = ::renut::frame_stats::TakeWaits();
+    REXLOG_INFO("[renut] waits: Swap for the render thread {:.2f} ms a frame ({} waits); fence waits {:.2f} ms a "
+                "frame ({} waits, longest {:.2f} ms, any guest thread)",
+                w.swap_ms / double(s.frames), w.swap_n, w.fence_ms / double(s.frames), w.fence_n, w.fence_max_ms);
+  }
   // The game thread's other measure: what its draws keep of the device (backend/queued.cpp).
   if (const std::string deltas = ::renut::gpu::SnapshotDeltaReport(); !deltas.empty())
     REXLOG_INFO("[renut] {}", deltas);

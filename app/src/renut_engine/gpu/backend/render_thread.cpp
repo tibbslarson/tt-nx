@@ -661,6 +661,7 @@ uint64_t QueueFrame(std::function<void()> work) {
   lock.unlock();
   const auto waited = std::chrono::steady_clock::now() - waiting;
   frame_stats::OnGameThreadWait(std::chrono::duration<double, std::milli>(waited).count());
+  frame_stats::NoteWaitKind(0, std::chrono::duration<double, std::milli>(waited).count());  // tt-nx
   // banjo-nx (2026-10-19, banjo_late_input): this frame's slack (the game thread only: one Swap at a time).
   {
     // The game's frame interval (the game thread only), averaged over about 16 frames.
