@@ -824,8 +824,14 @@ void WriteBack(const Exception& ex, const HostThreadContext& tc, ThreadException
      * committed the first time it is touched. One 4 MB chunk per fault means at most 128 chunks, which
      * with the 360's five views are about 640 mappings (1 MB chunks gave about 2,500); with 64 KB pages
      * it would be 40,000 and the kernel runs out of blocks. The same instruction is retried, without touching the PC.
+     *
+     * tt-nx (2026-11-25): RexGmQueryProtect answers true with REX_GM_NONE for an uncommitted page (see its comment),
+     * so testing only !has_permission never got here. Table Tennis reads a byte through an uninitialised pointer
+     * (0xCDCDCDCD + 0xB3, in sub_8237A768) at start-up: a physical page no heap allocated. On the PC that read sees the
+     * zero-filled mapping and goes on; here it was an unhandled fault. RexGmShadowFor is null only when no chunk backs
+     * the address, so a committed page that is protected on purpose still goes to the SDK handlers.
      */
-    if (!has_permission) {
+    if (!has_permission || (access == REX_GM_NONE && !RexGmShadowFor(far))) {
       constexpr size_t kPhysicalIni = 0x100000000ull;
       constexpr size_t kPhysicalEnd = 0x120000000ull;
       constexpr size_t kChunk = 0x400000;  // 4 MB: fewer chunks and fewer mappings
