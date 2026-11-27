@@ -42,7 +42,10 @@ DEVKITA64 = next((d + '/devkitA64/bin/' for d in (os.environ.get('DEVKITPRO', ''
 # rounded to float afterwards as before, so the results are bit-identical). Function -> count, with the evidence.
 # tt-nx: sub_82350BF0 has five back-to-back pairs std::fma(f12, f12, f31) / std::fma(f13, f13, f30) (sums of
 # squares); the NRO has 5 "fmla v31.2d, v30.2d, v30.2d" and 10 fewer scalar fmadd than the 33 std::fma (2026-11-25).
-KNOWN_VECTOR_FMA = {'__imp__sub_82350BF0': 5}
+# sub_820E2ED0 (codegen round 2, f27a159): its 3 std::fma (a dependent chain f12 -> f11 -> f10) became 1 fmadd and 2
+# by-element `fmla vN.2d, vM.2d, vK.d[1]` whose lane 0 is the scalar result (fcvt right after); one guest fma each, the
+# other lane unused. Exact, like the pairs.
+KNOWN_VECTOR_FMA = {'__imp__sub_82350BF0': 5, '__imp__sub_820E2ED0': 2}
 EXE = '.exe' if os.name == 'nt' else ''
 
 
@@ -157,7 +160,9 @@ def main():
         # tt-nx: a warning until Table Tennis's genuine halts are listed (check each against the PowerPC code).
         print('WARNING: branch-to-self outside the known guest halts (a genuine halt, or a polling loop without its '
               'barrier?): ' + ', '.join(unknown[:20]))
-    paired = {k: v for k, v in vector_fma.items() if KNOWN_VECTOR_FMA.get(k) == v}
+    # objdump names a function by its weak alias sub_X or by __imp__sub_X, depending on which symbol it picks.
+    known = {k.replace('__imp__', ''): v for k, v in KNOWN_VECTOR_FMA.items()}
+    paired = {k: v for k, v in vector_fma.items() if known.get(k.replace('__imp__', '')) == v}
     leaked = collections.Counter({k: v for k, v in vector_fma.items() if k not in paired})
     print(f'fused multiply-adds in recompiled functions: scalar {scalar_fma} (the guest\'s own), vector '
           f'{sum(leaked.values())} in {len(leaked)} functions (must be 0)'

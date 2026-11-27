@@ -45,6 +45,8 @@ set(TT_SOURCES
     src/main.cpp
     # XAM sign-in hooks from the PC recomp: offline profile for player 1, no Xbox Live sign-in screen.
     src/tt_xam_hooks.cpp
+    # The PC side of tools/flush_mode_flow.py's proofs (each proven check is tested and counted on the PC).
+    src/tt_flush_flow_check.cpp
 )
 
 # Step 6's census build (diagnostic only): every function of Direct3D's block counts its calls and the counts go to
