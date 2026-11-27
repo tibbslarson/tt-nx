@@ -1,2 +1,32 @@
-# Codegen flavour: empty = the code generator's plain output. sa2-nx's speed options (its app/perf_overrides.toml)
-# can go here later, once the game runs correctly; each one must be checked against the plain build.
+# Codegen flavour: sa2-nx's speed options (its app/perf_overrides.toml), round 2 of the Switch CPU work (2026-11-27).
+# Root keys: they must stay outside any table. They only change how the C++ is written, so the compiler can keep guest
+# state in host registers; the guest-visible result is the same. Measured in the other ports (sa2-nx, masseffect-nx,
+# sasrt-nx, banjo-nx); for TT each round is checked against the build before it with a docked match.
+#
+# Left out for now:
+#   - non_argument_as_local: needs tools/non_argument_audit.py and a keep list of TT's own stack probe and EH helpers.
+#
+# elide_lr_stores: ctx.lr is no longer stored before each call. Its only readers in tt-nx are diagnostics: the
+# null-call log (function_dispatcher.cpp), the guest wait profile's call sites (xobject.cpp) and the console
+# profiler's caller attribution (switch_perf.cpp). With it those show an older return address.
+# non_volatile_as_local: r14-r31, f14-f31, v14-v31/v64-v127 as C++ locals. Split pieces that read a parent's
+# registers need share_registers in overrides.toml: tools/read_before_write.py lists them after every codegen.
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+skip_msr = true
+dform_disp_split = true
+fctiwz_inline = true
+non_volatile_as_local = true
+elide_lr_stores = true
+fp_moves_modeless = true
+fp_compares_modeless = true
+fp_mode_lookahead = true
+fp_mode_lookahead_past_branch = false
+fcti_inline = true
+fp_copy_pairs = true
+div_inline = true
+rotate_word_shifts = true
+fp_copy_forwarding = true
+dcbt_prefetch = true

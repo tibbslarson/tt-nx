@@ -15,6 +15,12 @@ Then (tt-nx, 2026-11-26: the first CPU steps of sa2-nx's "optimised" flavour, al
   - tools/loop_barriers.py     REQUIRED with it: a compiler barrier in every guest loop that polls memory
   - tools/loop_locals.py       the ctx registers a call-free loop uses as C++ locals for the length of the loop
   - tools/leaf_locals.py       the same for leaf functions with loops
+Round 2 (2026-11-27, with sa2-nx's generator options in app/codegen_flavor.toml) adds, in sa2-nx's order:
+  - tools/direct_calls.py      calls to unhooked functions as direct calls, so GCC can inline them
+  - tools/guest_cas.py         lwarx/stwcx. loops as one compare-and-swap
+  - tools/flush_mode_flow.py   flush-mode checks proven by control flow dropped (entry modes from out/default_image.bin)
+  - tools/vec_byteswap.py      the byte reversal of vector loads and stores as one permutation
+  - tools/pch_neon_shuffles.py constant word shuffles as one permutation on AArch64
 On the Switch the workers' hottest functions (the vector maths cluster sub_82337008..sub_82340DB8) stored every VMX
 result back to ctx.vN: 241 such stores in sub_82340DB8 alone (the console profile of 2026-11-26).
 
@@ -57,8 +63,17 @@ def cpu_steps(gen):
     env = dict(os.environ)
     env.setdefault("REXSDK_DIR", str(ROOT / "sdk"))
     pch = gen / "tabletennis_pch.h"
+    image = ROOT / "out" / "default_image.bin"
+    # sa2-nx's order (its tools/post_codegen.py). Round 2 (2026-11-27) adds direct calls (unhooked callees can be
+    # inlined), the guest compare-and-swap, the flush-mode proofs, the vector byte swaps and the NEON shuffles.
     for step in (["pch_no_volatile.py", str(pch)],
+                 # REQUIRED with pch_no_volatile.py: without barriers GCC turns guest polling loops into infinite loops.
                  ["loop_barriers.py", str(gen)],
+                 ["direct_calls.py", "--redo", "--gen", str(gen)],
+                 ["guest_cas.py", "--gen", str(gen)],
+                 ["flush_mode_flow.py", "--redo", "--gen", str(gen), *(["--image", str(image)] if image.is_file() else [])],
+                 ["vec_byteswap.py", "--gen", str(gen)],
+                 ["pch_neon_shuffles.py", str(pch)],
                  ["loop_locals.py", "--gen", str(gen)],
                  ["leaf_locals.py", "--gen", str(gen)]):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
