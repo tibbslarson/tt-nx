@@ -64,8 +64,17 @@ def cpu_steps(gen):
     env.setdefault("REXSDK_DIR", str(ROOT / "sdk"))
     pch = gen / "tabletennis_pch.h"
     image = ROOT / "out" / "default_image.bin"
+    xex = ROOT / "assets" / "game_root" / "default.xex"
     # sa2-nx's order (its tools/post_codegen.py). Round 2 (2026-11-27) adds direct calls (unhooked callees can be
     # inlined), the guest compare-and-swap, the flush-mode proofs, the vector byte swaps and the NEON shuffles.
+    # Round 4: as in sa2-nx, the late rewrites are taken back out first on a tree processed before, so every analysis
+    # reads the text it was written for (without this a second run changed 83 files: flush_mode_flow kept checks it
+    # had proved on the first run, because it then read the inline copies of inline_leaves).
+    for step in (["inline_leaves.py", "--gen", str(gen), "--restore"],
+                 ["vsel_neon.py", "--gen", str(gen), "--restore"]):
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
+        if result.returncode != 0:
+            sys.exit(f"tt_post_codegen: {step[0]} --restore failed ({result.returncode})")
     for step in (["pch_no_volatile.py", str(pch)],
                  # REQUIRED with pch_no_volatile.py: without barriers GCC turns guest polling loops into infinite loops.
                  ["loop_barriers.py", str(gen)],
@@ -74,8 +83,24 @@ def cpu_steps(gen):
                  ["flush_mode_flow.py", "--redo", "--gen", str(gen), *(["--image", str(image)] if image.is_file() else [])],
                  ["vec_byteswap.py", "--gen", str(gen)],
                  ["pch_neon_shuffles.py", str(pch)],
+                 # Round 4 (2026-11-27): sa2-nx's second-round steps. ro_constants before float_loads (it folds the
+                 # integer form of a float load); --xex keeps the loader-written import records as loads.
+                 *([["ro_constants.py", "--gen", str(gen), "--image", str(image), "--xex", str(xex)]]
+                   if image.is_file() and xex.is_file() else []),
+                 ["float_loads.py", "--gen", str(gen)],
+                 ["pch_cold_traps.py", str(pch)],
                  ["loop_locals.py", "--gen", str(gen)],
-                 ["leaf_locals.py", "--gen", str(gen)]):
+                 ["leaf_locals.py", "--gen", str(gen)],
+                 # banjo-nx's codegen round, after leaf_locals (they read its forms), in sa2-nx's order. Left out:
+                 # fp_sign_ops (its folds are exact only while the game never selects round-up / round-down, not
+                 # checked for TT), inline_memcalls (needs TT's own memcpy / memset addresses), indirect_calls (needs
+                 # a promotions file) and localize_native (needs a list and hook files).
+                 ["vperm_one_source.py", "--gen", str(gen)],
+                 ["single_floats.py", "--gen", str(gen)],
+                 ["vec_unaligned_stores.py", "--gen", str(gen)],
+                 ["vsel_neon.py", "--gen", str(gen)],
+                 # Last of all: inline copies of the tiny leaves each file calls in another.
+                 ["inline_leaves.py", "--gen", str(gen)]):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
         if result.returncode != 0:
             sys.exit(f"tt_post_codegen: {step[0]} failed ({result.returncode})")

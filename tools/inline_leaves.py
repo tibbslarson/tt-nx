@@ -113,6 +113,11 @@ def main():
     if '--restore' in args:
         return
     pch = os.path.join(gen, 'sa2_pch.h')
+    if not os.path.isfile(pch):  # tt-nx: the pch is <project>_pch.h (tabletennis_pch.h)
+        pchs = glob.glob(os.path.join(gen, '*_pch.h'))
+        if len(pchs) != 1:
+            sys.exit('ERROR (post-codegen patch): inline_leaves: no single *_pch.h in %s' % gen)
+        pch = pchs[0]
     if os.path.isfile(pch):
         p = open(pch, encoding='utf-8').read()
         if 'REX_INL(' not in p:

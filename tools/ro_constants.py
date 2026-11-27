@@ -180,6 +180,12 @@ def main():
     ranges, base = read_only_ranges(image)
     m = re.search(r'#define REX_IMAGE_BASE (0x[0-9A-Fa-f]+)', pch)
     s = re.search(r'#define REX_IMAGE_SIZE (0x[0-9A-Fa-f]+)', pch)
+    # tt-nx (2026-11-27): Table Tennis's PE header says ImageBase 0x00400000, but the XEX loader puts the image at
+    # 0x82000000 (the pch's REX_IMAGE_BASE; the dump starts there with the MZ header). Section addresses are relative
+    # to the image start, so the read-only ranges move with it.
+    if m and int(m.group(1), 16) != base and int(m.group(1), 16) == 0x82000000 and base == 0x00400000:
+        load = int(m.group(1), 16)
+        ranges, base = [(lo - base + load, hi - base + load) for lo, hi in ranges], load
     if not m or not s or int(m.group(1), 16) != base or int(s.group(1), 16) != len(image) or not ranges:
         sys.exit('ERROR (post-codegen patch): ro_constants: %s is not the image this code was generated from' % a.image)
 

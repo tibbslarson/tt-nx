@@ -47,6 +47,8 @@ set(TT_SOURCES
     src/tt_xam_hooks.cpp
     # The PC side of tools/flush_mode_flow.py's proofs (each proven check is tested and counted on the PC).
     src/tt_flush_flow_check.cpp
+    # The PC side of tools/ro_constants.py (each folded read-only constant is compared with guest memory on the PC).
+    src/tt_ro_check.cpp
 )
 
 # Step 6's census build (diagnostic only): every function of Direct3D's block counts its calls and the counts go to
