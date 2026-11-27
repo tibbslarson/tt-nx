@@ -9,9 +9,18 @@ __imp__XamUserGetSigninState, __imp__XamUserCheckPrivilege and __imp__XamShowSig
 This is the same redirection Table-Tennis-Rockstar-PC makes (tools/native_edits.json, its "tabletennis_pch.h" entry),
 done by pattern instead of by byte offset, because sa2-nx's SDK fork does not generate byte-identical code.
 
-Idempotent: a second run changes nothing. It does not touch any function body.
+Then (tt-nx, 2026-11-26: the first CPU steps of sa2-nx's "optimised" flavour, all generic and idempotent) unless
+--classic is given:
+  - tools/pch_no_volatile.py   guest memory without volatile, so GCC can keep values in registers
+  - tools/loop_barriers.py     REQUIRED with it: a compiler barrier in every guest loop that polls memory
+  - tools/loop_locals.py       the ctx registers a call-free loop uses as C++ locals for the length of the loop
+  - tools/leaf_locals.py       the same for leaf functions with loops
+On the Switch the workers' hottest functions (the vector maths cluster sub_82337008..sub_82340DB8) stored every VMX
+result back to ctx.vN: 241 such stores in sub_82340DB8 alone (the console profile of 2026-11-26).
 
-  python tools/tt_post_codegen.py [--gen app/generated/default]
+Idempotent: a second run changes nothing.
+
+  python tools/tt_post_codegen.py [--gen app/generated/default] [--classic]
 """
 import argparse
 import sys
@@ -35,14 +44,36 @@ def hook_block(newline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--gen", type=Path, default=ROOT / "app" / "generated" / "default")
+    parser.add_argument("--classic", action="store_true", help="only the XAM hooks, none of the CPU steps")
     args = parser.parse_args()
+    add_hooks(args)
+    if not args.classic:
+        cpu_steps(args.gen)
+
+
+def cpu_steps(gen):
+    import os
+    import subprocess
+    env = dict(os.environ)
+    env.setdefault("REXSDK_DIR", str(ROOT / "sdk"))
+    pch = gen / "tabletennis_pch.h"
+    for step in (["pch_no_volatile.py", str(pch)],
+                 ["loop_barriers.py", str(gen)],
+                 ["loop_locals.py", "--gen", str(gen)],
+                 ["leaf_locals.py", "--gen", str(gen)]):
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
+        if result.returncode != 0:
+            sys.exit(f"tt_post_codegen: {step[0]} failed ({result.returncode})")
+
+
+def add_hooks(args):
 
     pch = args.gen / "tabletennis_pch.h"
     if not pch.is_file():
         sys.exit(f"tt_post_codegen: {pch} not found; run the code generator first")
     text = pch.read_text(encoding="utf-8")
     if MARKER_BEGIN in text:
-        print(f"tt_post_codegen: hooks already in {pch.name}, nothing to do")
+        print(f"tt_post_codegen: hooks already in {pch.name}")
         return
     # sa2-nx's SDK declares the imports in tabletennis_funcs*.h (DECLARE_REX_FUNC), not in the pch: look in every
     # generated header and source. A name the game does not import at all is only a note.
