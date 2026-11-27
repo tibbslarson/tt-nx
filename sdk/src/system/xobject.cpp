@@ -29,6 +29,17 @@
 #include <rex/sys_counters.h>
 
 #include "global_lock_spin.h"
+#include "guest_wait_profile.h"  // tt-nx
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <string>
+#include <fmt/format.h>
+#include <rex/logging.h>
+#include <rex/ppc/context.h>
+#include <rex/system/thread_state.h>
+#include <rex/types.h>
 
 namespace rex::system {
 
@@ -195,9 +206,63 @@ uint32_t XObject::TimeoutTicksToMs(int64_t timeout_ticks) {
   }
 }
 
+// tt-nx (2026-11-26): guest wait profile. Every guest wait (XObject::Wait / SignalAndWait / WaitMultiple and
+// XThread::Delay) is timed and summed per guest thread and call site (the import's return address, ctx.lr, and the
+// caller one frame up the back chain), so a frame that is long while no thread is busy shows who waits for whom.
+// RexGuestWaitReport (called every 10 s by the app) logs and clears it. Costs a clock read and a lock per wait.
+namespace {
+struct WaitSite {
+  double ms = 0.0;
+  uint32_t n = 0;
+};
+struct WaitThread {
+  std::string name;
+  double ms = 0.0;
+  uint32_t n = 0;
+  std::map<uint64_t, WaitSite> sites;  // (kind << 56) | (lr2 << 32)... see WaitKey
+};
+std::mutex g_wait_prof_mutex;
+std::map<uint32_t, WaitThread> g_wait_prof;  // by guest thread id
+
+uint64_t WaitKey(uint32_t kind, uint32_t lr, uint32_t lr2) {
+  return (uint64_t(kind) << 62) | (uint64_t(lr2 & 0x3FFFFFFF) << 32) | lr;
+}
+
+}  // namespace
+
+GuestWaitScope::GuestWaitScope(uint32_t kind) : kind_(kind), start_(std::chrono::steady_clock::now()) {
+  auto* ts = rex::runtime::ThreadState::Get();
+  if (ts && ts->context()) {
+    const ::PPCContext& c = *ts->context();
+    lr_ = static_cast<uint32_t>(c.lr);
+    // One frame up: the back chain word at 0(r1), the saved LR at back_chain - 8.
+    if (auto* ks = kernel_state(); ks && c.r1.u32 >= 0x10000) {
+      auto* mem = ks->memory();
+      const uint32_t back = rex::byte_swap(*mem->TranslateVirtual<const uint32_t*>(c.r1.u32));
+      if (back > c.r1.u32 && back - c.r1.u32 < 0x100000)
+        lr2_ = rex::byte_swap(*mem->TranslateVirtual<const uint32_t*>(back - 8));
+    }
+  }
+}
+
+GuestWaitScope::~GuestWaitScope() {
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count();
+  XThread* thread = XThread::GetCurrentThread();
+  const uint32_t tid = thread ? thread->thread_id() : 0;
+  std::lock_guard lock(g_wait_prof_mutex);
+  WaitThread& t = g_wait_prof[tid];
+  if (t.name.empty() && thread) t.name = thread->name();
+  t.ms += ms;
+  ++t.n;
+  WaitSite& site = t.sites[WaitKey(kind_, lr_, lr2_)];
+  site.ms += ms;
+  ++site.n;
+}
+
 X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t alertable,
                        uint64_t* opt_timeout) {
   ApplyGuestCoreLayoutAtWait();  // sa2-nx (2026-10-20)
+  GuestWaitScope wait_scope(0);  // tt-nx
   REX_SYS_CENSUS(rex::syscount::kCensusWait, 1);
   auto wait_handle = GetWaitHandle();
   if (!wait_handle) {
@@ -233,6 +298,7 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object, ui
                                 uint32_t processor_mode, uint32_t alertable,
                                 uint64_t* opt_timeout) {
   ApplyGuestCoreLayoutAtWait();  // sa2-nx (2026-10-20)
+  GuestWaitScope wait_scope(1);  // tt-nx
   auto timeout_ms = opt_timeout ? std::chrono::milliseconds(chrono::Clock::ScaleGuestDurationMillis(
                                       TimeoutTicksToMs(*opt_timeout)))
                                 : std::chrono::milliseconds::max();
@@ -261,6 +327,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects, uint32_t wait_
                                uint32_t wait_reason, uint32_t processor_mode, uint32_t alertable,
                                uint64_t* opt_timeout) {
   ApplyGuestCoreLayoutAtWait();  // sa2-nx (2026-10-20)
+  GuestWaitScope wait_scope(2);  // tt-nx
   std::vector<rex::thread::WaitHandle*> wait_handles(count);
   for (size_t i = 0; i < count; ++i) {
     wait_handles[i] = objects[i]->GetWaitHandle();
@@ -449,3 +516,30 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
 }
 
 }  // namespace rex::system
+
+// tt-nx (2026-11-26): the guest wait profile's report (see GuestWaitScope above): per guest thread, the time it spent
+// in waits per game frame, and its three call sites with the most, as kind (wait / signal-and-wait / wait-multiple /
+// delay), the import's return address and its caller's.
+extern "C" void RexGuestWaitReport(double seconds, uint32_t frames) {
+  std::map<uint32_t, rex::system::WaitThread> taken;
+  {
+    std::lock_guard lock(rex::system::g_wait_prof_mutex);
+    taken.swap(rex::system::g_wait_prof);
+  }
+  if (!frames || taken.empty()) return;
+  static const char* kKinds[] = {"wait", "signal+wait", "wait-multiple", "delay"};
+  for (auto& [tid, t] : taken) {
+    if (t.ms / frames < 0.5) continue;  // threads that hardly wait
+    std::vector<std::pair<uint64_t, rex::system::WaitSite>> sites(t.sites.begin(), t.sites.end());
+    std::sort(sites.begin(), sites.end(), [](auto& a, auto& b) { return a.second.ms > b.second.ms; });
+    std::string top;
+    for (size_t i = 0; i < sites.size() && i < 3; ++i) {
+      const uint64_t k = sites[i].first;
+      top += fmt::format("{}{} at {:08X} (from {:08X}) {:.2f} ms a frame x{}", i ? "; " : "", kKinds[k >> 62],
+                         uint32_t(k), uint32_t((k >> 32) & 0x3FFFFFFF) | 0x80000000u, sites[i].second.ms / frames,
+                         sites[i].second.n);
+    }
+    REXLOG_INFO("[waits] {:.1f} s, thread {:X} '{}': {:.2f} ms a frame waiting in {} waits; {}", seconds, tid, t.name,
+                t.ms / frames, t.n, top);
+  }
+}

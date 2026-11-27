@@ -36,6 +36,8 @@
 
 #include "renut_engine/gpu/backend/queued.h"
 #include "renut_engine/perf/frame_stats.h"  // tt-nx: TakeWaits
+
+extern "C" void RexGuestWaitReport(double seconds, uint32_t frames);  // sdk/src/system/xobject.cpp (tt-nx)
 #include "renut_engine/display_sync.h"  // sa2-nx (2026-10-20): banjo_display_sync
 #include "renut_engine/gpu/guest/guest_memory.h"
 
@@ -128,6 +130,7 @@ void NoteRelease(Clock::time_point arrived, Clock::time_point released, bool lat
     REXLOG_INFO("[renut] waits: Swap for the render thread {:.2f} ms a frame ({} waits); fence waits {:.2f} ms a "
                 "frame ({} waits, longest {:.2f} ms, any guest thread)",
                 w.swap_ms / double(s.frames), w.swap_n, w.fence_ms / double(s.frames), w.fence_n, w.fence_max_ms);
+    RexGuestWaitReport(Ms(released - s.since) / 1000.0, uint32_t(s.frames));  // the SDK's guest wait profile
   }
   // The game thread's other measure: what its draws keep of the device (backend/queued.cpp).
   if (const std::string deltas = ::renut::gpu::SnapshotDeltaReport(); !deltas.empty())
