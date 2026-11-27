@@ -82,3 +82,16 @@
 0x8258DB98 = { share_registers = true }  # v69
 0x8258DD00 = { share_registers = true }  # v64 v65
 0x8258FC90 = { share_registers = true }  # v64 v65
+
+# tt-nx (2026-11-27, codegen round 3: non_argument_as_local). The Bink video decoder (sub_8259CCE8 opens the file:
+# "Not a Bink file.", "Error reading Bink header."; its decode entries sub_82511440, sub_8258C1F8, sub_82594000,
+# sub_82595600, sub_82597F18, sub_825980C0, sub_82598FB8, sub_82599400 are reached only through function pointers)
+# swaps the whole VMX register file around its work: sub_82557EB8 stores v127..v32 to [r4] and loads v127..v32 from
+# [r3]; sub_82557B70 stores all 96 and reloads v64-v72. Its callers read v32-v127 after the swap
+# (tools/non_argument_audit.py RET, raw tree). With v32-v63 (non_argument_as_local) and v64-v127
+# (non_volatile_as_local) as locals the swap's loads would be dead, so the swap pair and sub_825635F0 (the one other
+# function reachable from those entries that uses v32-v127 and is not marked above) keep their registers in ctx; the
+# generated hand-over carries the values through their callers. All three are leaves (no calls, no __savegprlr).
+0x82557B70 = { share_registers = true }  # stores v32-v127, reloads v64-v72
+0x82557EB8 = { share_registers = true }  # stores v32-v127, loads v32-v127
+0x825635F0 = { share_registers = true }  # 53 VMX128 registers, reachable from the swap's callers

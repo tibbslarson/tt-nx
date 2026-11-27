@@ -4,7 +4,7 @@
 # sasrt-nx, banjo-nx); for TT each round is checked against the build before it with a docked match.
 #
 # Left out for now:
-#   - non_argument_as_local: needs tools/non_argument_audit.py and a keep list of TT's own stack probe and EH helpers.
+#   (nothing: non_argument_as_local is on since round 3, below.)
 #
 # elide_lr_stores: ctx.lr is no longer stored before each call. Its only readers in tt-nx are diagnostics: the
 # null-call log (function_dispatcher.cpp), the guest wait profile's call sites (xobject.cpp) and the console
@@ -30,3 +30,23 @@ div_inline = true
 rotate_word_shifts = true
 fp_copy_forwarding = true
 dcbt_prefetch = true
+# Round 3 (2026-11-27): non_argument_as_local: r0, r2, r11, r12, f0 and v32-v63 as C++ locals. tools/non_argument_audit.py
+# on a raw tree (codegen + tt_post_codegen.py --classic; after the CPU steps their REX_LOOP_LOCAL / REX_LEAF_LOCAL
+# copy-ins read as entry reads) found: the SDK's __save*/__rest* helpers (r12); 26 EH funclets reading their owner's
+# frame from r12 (already share_registers from the EH tables); one r11 returned by a __finally-type funclet
+# (sub_8243DB50 to sub_8243DA88, taken back by the owner's copy-back); the stack probe sub_82569394 (frame size in r12:
+# "neg r11,r12; addi r0,r11,4095; srawi. r0,r0,12"), kept in ctx below; and the Bink decoder's VMX register-file swap
+# (share_registers in overrides.toml). The swap pair is also in the keep list: the generator hands v32-v63 over around a
+# call only to keep-list callees (non_argument_audit.py --with-option: 320 "not handed over" at the five Bink callers'
+# calls to sub_82557B70 / sub_82557EB8 with share_registers alone).
+# Accepted audit reports. (a) non_argument_audit.py --with-option on the raw tree: "ENTRY 247, RET 0, HANDOVER 320";
+# the 320 are v32-v63 "not handed over" at the five Bink callers' calls to the swap pair. Those callers name no
+# v32-v63 at all (no locals), so the values pass through ctx from one swap call to the next, and RET 0: nothing that
+# localizes them reads them afterwards. (b) The full tree (after the CPU steps) adds reports that the raw tree does not
+# have (read_before_write.py --volatile on the raw tree: none). Spot checks, raw vs full: sub_8259F948 writes r11
+# ("lwz r11,24(r10)") before its "stw r8,0(r11)" on every path in both, the full tree only renames ctx.rN to l_rN and
+# adds REX_LEAF_LOCAL / REX_LOOP_BARRIER lines; sub_821D8440 writes f0 ("lfs f0,-12016(r11)") before both fcmpu in
+# both; sub_82119398 calls the stack probe with the same r12 (and r11/r12/f0) hand-over in both, spelled
+# __imp__sub_82569394 after direct_calls. So they are parsing artefacts of the post-step forms: audit the raw tree.
+non_argument_as_local = true
+non_argument_as_local_keep = [0x82569394, 0x82557B70, 0x82557EB8]
