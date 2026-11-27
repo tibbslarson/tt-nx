@@ -70,3 +70,15 @@
 0x823A83F8 = { size = 16 }
 0x82261050 = { size = 4 }
 0x823A8408 = { size = 4 }
+
+# tt-nx (2026-11-27, codegen round 2: non_volatile_as_local). tools/read_before_write.py reports these leaf functions
+# (no calls) reading VMX128 v64/v65/v69/v72 before writing them: each copies the register with vor128 (e.g.
+# "vor128 v14,v69,v69") and uses the copy as a vperm control mask, so the value comes from the caller (permute masks
+# kept in v64+ across calls). With locals they would start at zero: they keep their registers in ctx.
+0x82562A48 = { share_registers = true }  # v69 v72
+0x8258D2C8 = { share_registers = true }  # v69 v72
+0x8258D670 = { share_registers = true }  # v69
+0x8258D930 = { share_registers = true }  # v69 v72
+0x8258DB98 = { share_registers = true }  # v69
+0x8258DD00 = { share_registers = true }  # v64 v65
+0x8258FC90 = { share_registers = true }  # v64 v65
