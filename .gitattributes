@@ -1,0 +1,2 @@
+# The code generator rewrites its manifest with LF endings; check it out with LF too so it does not show as modified on Windows.
+app/tabletennis_manifest.toml text eol=lf
