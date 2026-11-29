@@ -299,6 +299,13 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_barrier_lean, true, "Banjo/Enhancements",
                     "the texture cache (only a read after a write needs it invalidated, and that read's transition "
                     "does it), and a texture going from one read layout to another needs no barrier at all. Same "
                     "pixels");
+// tt-nx (2026-11-29): diagnostics only.
+REXCVAR_DEFINE_BOOL(tt_deko3d_barrier_reasons, false, "TT/Diagnostics",
+                    "deko3d renderer: every barrier emitted is counted by the reasons merged into it (texture "
+                    "transitions to shader read, depth read, colour write, depth write, present, copies and resolves, "
+                    "buffers, compute) and by the wait it emits; a [deko3d] barriers line every 10 s lists the most "
+                    "frequent combinations per frame. Changes nothing drawn. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_zcull, true, "Banjo/Enhancements",
                     "deko3d renderer (2026-10-18): hierarchical depth culling (Zcull) on the queue: tiles a draw cannot "
                     "pass the depth test in are skipped before shading. Same pixels");
@@ -745,6 +752,8 @@ void StatsGameFrame() {
 #if defined(PLUME_DEKO3D)
   if (::renut::gpu::IsDeko3D())  // banjo-nx (2026-10-17): the deko3d back end
     REXLOG_INFO("[renut] {}", deko3d::Report());
+    if (const std::string reasons = deko3d::BarrierReasonReport(t.game_frames); !reasons.empty())  // tt-nx (2026-11-29)
+      REXLOG_INFO("[deko3d] {}", reasons);
 #endif
   REXLOG_INFO("[renut] draw kinds: {} depth-only ({} of them without alpha test or alpha to coverage, with a pixel "
               "shader; {} drawn without it, banjo_gpu_depth_only), {} writing nothing, {} writing part of a target's "
@@ -908,6 +917,7 @@ bool Deko3DDepthCompressionOn() { return REXCVAR_GET(banjo_deko3d_depth_compress
 bool Deko3DZcullOn() { return REXCVAR_GET(banjo_deko3d_zcull); }
 bool Deko3DBarrierMergeOn() { return REXCVAR_GET(banjo_deko3d_barrier_merge); }
 bool Deko3DBarrierLeanOn() { return REXCVAR_GET(banjo_deko3d_barrier_lean); }
+bool Deko3DBarrierReasonsOn() { return REXCVAR_GET(tt_deko3d_barrier_reasons); }
 bool Deko3DVsOutputsOn() { return REXCVAR_GET(banjo_deko3d_vs_outputs); }
 bool Deko3DUamPrmtOn() { return REXCVAR_GET(banjo_deko3d_uam_prmt); }
 bool EarlyHoistOn() { return REXCVAR_GET(banjo_deko3d_early_hoist); }

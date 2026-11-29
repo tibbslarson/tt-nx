@@ -40,5 +40,7 @@ void SaveShaderCache();
 
 // One line for the renderer's report: compiles, cache hits, memory.
 std::string Report();
+// tt-nx (2026-11-29, tt_deko3d_barrier_reasons): the barriers since the last call by their reasons; empty when off.
+std::string BarrierReasonReport(uint64_t frames);
 
 }  // namespace banjo::renut_gpu::deko3d

@@ -99,6 +99,7 @@ namespace plume {
         pendingBarrier = false;  // banjo-nx (2026-10-19): nothing held over from the list before
         pendingBarrierMode = DkBarrier_None;
         pendingBarrierInvalidate = 0;
+        pendingBarrierReasons = 0;
         memoryUsed = 0;
         addMemory(0);
         transientBlock = 0;
@@ -182,6 +183,29 @@ namespace plume {
         uint32_t invalidate = 0;
         DkBarrier mode = DkBarrier_None;
         bool copy = (stages & RenderBarrierStage::COPY) != 0;
+        // tt-nx (2026-11-29, Deko3DOptions::barrierReasons): why, for the diagnostics.
+        uint32_t reasons = 0;
+        if (Deko3DGetOptions().barrierReasons) {
+            for (uint32_t i = 0; i < textureBarriersCount; i++) {
+                switch (textureBarriers[i].layout) {
+                case RenderTextureLayout::SHADER_READ: reasons |= kBarrierShaderRead; break;
+                case RenderTextureLayout::DEPTH_READ: reasons |= kBarrierDepthRead; break;
+                case RenderTextureLayout::GENERAL: reasons |= kBarrierGeneral; break;
+                case RenderTextureLayout::COLOR_WRITE: reasons |= kBarrierColorWrite; break;
+                case RenderTextureLayout::DEPTH_WRITE: reasons |= kBarrierDepthWrite; break;
+                case RenderTextureLayout::PRESENT: reasons |= kBarrierPresent; break;
+                case RenderTextureLayout::COPY_SOURCE:
+                case RenderTextureLayout::COPY_DEST:
+                case RenderTextureLayout::RESOLVE_SOURCE:
+                case RenderTextureLayout::RESOLVE_DEST: reasons |= kBarrierCopy; break;
+                default: reasons |= kBarrierOther; break;
+                }
+            }
+            if (stages & RenderBarrierStage::COPY) reasons |= kBarrierCopy;
+            if (bufferBarriersCount) reasons |= kBarrierBuffer;
+            if (stages & RenderBarrierStage::COMPUTE) reasons |= kBarrierCompute;
+            if (!reasons) reasons = kBarrierEmpty;
+        }
         for (uint32_t i = 0; i < textureBarriersCount; i++) {
             switch (textureBarriers[i].layout) {
             case RenderTextureLayout::SHADER_READ:
@@ -225,9 +249,11 @@ namespace plume {
             // barrier recorded before then.
             pendingBarrierMode = pendingBarrier ? std::max(pendingBarrierMode, mode) : mode;
             pendingBarrierInvalidate |= invalidate;
+            pendingBarrierReasons |= reasons;
             pendingBarrier = true;
             return;
         }
+        pendingBarrierReasons = reasons;
         emitBarrier(mode, invalidate);
     }
 
@@ -239,6 +265,10 @@ namespace plume {
             bump(mode == DkBarrier_Full ? st.barriersFull : mode == DkBarrier_Fragments ? st.barriersFragments : st.barriersPrimitives);
             if (invalidate & DkInvalidateFlags_Image)
                 bump(st.barriersImageInvalidate);
+            if (Deko3DGetOptions().barrierReasons)  // tt-nx (2026-11-29)
+                bump(st.barrierReasons[mode == DkBarrier_Full ? 2 : mode == DkBarrier_Fragments ? 1 : 0]
+                                      [pendingBarrierReasons & ((1u << 11) - 1)]);
+            pendingBarrierReasons = 0;
         }
         dkCmdBufBarrier(cmd, mode, invalidate);
         pendingBarrier = false;

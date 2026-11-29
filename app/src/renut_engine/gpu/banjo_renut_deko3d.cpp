@@ -326,6 +326,7 @@ void InstallShaderCache() {
   options.uamFlags = Deko3DUamFlags();
   options.mergeBarriers = Deko3DBarrierMergeOn();  // banjo-nx (2026-10-19, GPU)
   options.leanBarriers = Deko3DBarrierLeanOn();
+  options.barrierReasons = Deko3DBarrierReasonsOn();  // tt-nx (2026-11-29, diagnostics)
   // The uam thread on the background compile core, below the game's threads (2026-10-18).
   options.compileCore = Deko3DCompileCore();
   options.compilePriority = Deko3DCompilePriority();
@@ -383,6 +384,43 @@ void InstallShaderCache() {
       });
 }
 
+// tt-nx (2026-11-29, tt_deko3d_barrier_reasons): the barriers since the last call, per frame, by their reasons and
+// wait, the eight most frequent combinations.
+std::string BarrierReasonReport(uint64_t frames) {
+  if (!Deko3DBarrierReasonsOn() || !frames) return {};
+  plume::Deko3DStats &st = plume::GetDeko3DStats();
+  static uint64_t last[3][1u << 11] = {};
+  struct Row {
+    uint64_t n;
+    int wait;
+    uint32_t mask;
+  };
+  std::vector<Row> rows;
+  uint64_t total = 0;
+  for (int w = 0; w < 3; ++w)
+    for (uint32_t m = 0; m < (1u << 11); ++m) {
+      const uint64_t now = st.barrierReasons[w][m].load(std::memory_order_relaxed);
+      const uint64_t d = now - last[w][m];
+      last[w][m] = now;
+      if (d) {
+        rows.push_back({d, w, m});
+        total += d;
+      }
+    }
+  std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.n > b.n; });
+  static const char *kNames[] = {"shader read", "depth read", "general", "colour write", "depth write", "present",
+                                 "copy/resolve", "buffer", "compute", "plain", "other"};
+  static const char *kWaits[] = {"primitives", "fragments", "full"};
+  std::string out = fmt::format("barriers: {:.1f} a frame;", double(total) / double(frames));
+  for (size_t i = 0; i < rows.size() && i < 8; ++i) {
+    std::string why;
+    for (int b = 0; b < 11; ++b)
+      if (rows[i].mask & (1u << b)) why += (why.empty() ? "" : "+") + std::string(kNames[b]);
+    out += fmt::format(" {} {}: {:.1f};", kWaits[rows[i].wait], why, double(rows[i].n) / double(frames));
+  }
+  return out;
+}
+
 std::string Report() {
   const plume::Deko3DStats &st = plume::GetDeko3DStats();
   const uint64_t compiles = st.shaderCompiles;
@@ -404,6 +442,7 @@ std::string Report() {
 std::unique_ptr<plume::RenderShader> CreateGameShader(plume::RenderDevice *, uint64_t) { return nullptr; }
 void InstallShaderCache() {}
 std::string Report() { return {}; }
+std::string BarrierReasonReport(uint64_t) { return {}; }
 
 #endif
 

@@ -221,6 +221,7 @@ bool Deko3DDepthCompressionOn();
 bool Deko3DZcullOn();
 // banjo_deko3d_barrier_merge / _lean (2026-10-19, GPU): fewer pipeline drains and texture cache invalidations.
 bool Deko3DBarrierMergeOn();
+bool Deko3DBarrierReasonsOn();  // tt-nx (2026-11-29): tt_deko3d_barrier_reasons
 bool Deko3DBarrierLeanOn();
 // banjo_deko3d_alpha_spec (2026-10-18): the alpha test's function in the pipeline key (constant 903).
 inline bool AlphaSpecOn() { return Latch().alpha_spec; }

@@ -55,6 +55,23 @@ namespace plume {
         // banjo-nx (2026-10-19): copy-engine and 2D-engine work, by kind (each fenced by Full barriers in Renut):
         // buffer copies, buffer-to-image (texture uploads), image-to-buffer (readbacks), image copies, resolves, blits.
         std::atomic<uint64_t> copyBuffer{0}, copyUpload{0}, copyReadback{0}, copyImage{0}, copyResolve{0}, copyBlit{0};
+        // tt-nx (2026-11-29, Deko3DOptions::barrierReasons, diagnostics): the barriers emitted, by the set of reasons
+        // merged into them (Deko3DBarrierReason bits) and by the wait they emitted (0 primitives, 1 fragments, 2 full).
+        std::atomic<uint64_t> barrierReasons[3][1u << 11] = {};
+    };
+    // tt-nx (2026-11-29): why a barrier was recorded (a bit each, merged like the barrier itself).
+    enum Deko3DBarrierReason : uint32_t {
+        kBarrierShaderRead = 1u << 0,  // a texture transition to SHADER_READ
+        kBarrierDepthRead = 1u << 1,   // to DEPTH_READ
+        kBarrierGeneral = 1u << 2,     // to GENERAL
+        kBarrierColorWrite = 1u << 3,  // to COLOR_WRITE (a render target bound next)
+        kBarrierDepthWrite = 1u << 4,  // to DEPTH_WRITE
+        kBarrierPresent = 1u << 5,     // to PRESENT
+        kBarrierCopy = 1u << 6,        // a copy or resolve layout, or the COPY stage
+        kBarrierBuffer = 1u << 7,      // a buffer barrier
+        kBarrierCompute = 1u << 8,     // the COMPUTE stage
+        kBarrierEmpty = 1u << 9,       // nothing named (the plain ordering)
+        kBarrierOther = 1u << 10,      // another texture layout
     };
     // banjo-nx (2026-10-19, render-thread proposal 13): read inline (no call per draw).
     extern Deko3DStats g_deko3dStats;
@@ -420,6 +437,7 @@ namespace plume {
         // banjo-nx (2026-10-19, Deko3DOptions::mergeBarriers): the barrier recorded but not yet emitted.
         DkBarrier pendingBarrierMode = DkBarrier_None;
         uint32_t pendingBarrierInvalidate = 0;
+        uint32_t pendingBarrierReasons = 0;  // tt-nx (2026-11-29, Deko3DOptions::barrierReasons)
         bool pendingBarrier = false;
         // banjo-nx (2026-10-19, render-thread proposal 13): per-draw counters of this list, added to the totals at end()
         // (no atomic read-modify-write per draw: the A57 has no LSE).
@@ -684,6 +702,8 @@ namespace plume {
         // waits for the work before it but keeps the texture cache: only a read after a write needs it invalidated,
         // and that read's own transition does it.
         bool leanBarriers = false;
+        // tt-nx (2026-11-29, diagnostics): count every emitted barrier by its reasons (Deko3DStats::barrierReasons).
+        bool barrierReasons = false;
     };
     void Deko3DSetOptions(const Deko3DOptions &options);
     // banjo-nx (2026-10-19, render-thread proposal 13): read inline (barriers() reads it per call).
