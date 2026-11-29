@@ -52,6 +52,12 @@ REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, 0, "TT/CPU",
                      "1 = native, 2 = verify. Read at start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_native_vmx_82339240, 0, "TT/CPU",
+                     "Localized sub_82339240 (cloth points walking a triangle mesh, with sub_82337008 copied in; made "
+                     "mechanically by tools/tt_localize_vmx.py from the generated code: the same operations, registers "
+                     "in locals): 0 = the recompiled one (default), 1 = localized, 2 = verify. Read at start")
+    .range(0, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(tt_native_vmx_82337d28, 0, "TT/CPU",
                      "Native sub_82337D28 (the points within a radius of a centre, by an index list): 0 = the "
                      "recompiled one (default), 1 = native, 2 = verify. Read at start")
@@ -91,6 +97,16 @@ struct DirectMemory {
     REX_STORE_U16(ea, value);
     REX_CARD(ea);
   }
+  // The localized copies (tools/tt_localize_vmx.py): the generated macros' own forms; the copy writes its registers
+  // back to ctx at its return.
+  static constexpr bool kWritesBack = true;
+  u32 Load16(u32 ea) const { return REX_LOAD_U16(ea); }
+  u32 Load32(u32 ea) const { return REX_LOAD_U32(ea); }
+  void Store16(u32 ea, u32 value) { REX_STORE_U16(ea, uint16_t(value)); }
+  void Store32(u32 ea, u32 value) { REX_STORE_U32(ea, value); }
+  simde__m128i LoadRaw(u32 ea) const { return simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)); }
+  void StoreRaw(u32 ea, simde__m128i raw) { simde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(ea), raw); }
+  void Card(u32 ea) { REX_CARD(ea); }
 };
 
 struct OverlayMemory {
@@ -137,7 +153,56 @@ struct OverlayMemory {
     std::memcpy(it->second.bytes + (ea & 0xFu), &be, 2);
   }
   // The scalar loads of the indices see the guest's own memory: the function never writes its records.
+
+  // The localized copies' interface: every load sees the private writes (byte by byte, so a word that straddles two
+  // blocks is right too), every store goes into the private blocks. The copy leaves ctx alone (the original runs next
+  // on the same registers).
+  static constexpr bool kWritesBack = false;
+  uint8_t ReadByte(u32 ea) const {
+    auto it = blocks.find(ea & ~0xFu);
+    return it != blocks.end() ? it->second.bytes[ea & 0xFu] : *(const uint8_t*)REX_RAW_ADDR(ea);
+  }
+  void WriteByte(u32 ea, uint8_t value) {
+    const u32 a = ea & ~0xFu;
+    auto [it, fresh] = blocks.try_emplace(a);
+    if (fresh) {
+      order.push_back(a);
+      std::memcpy(it->second.bytes, REX_RAW_ADDR(a), 16);
+    }
+    it->second.bytes[ea & 0xFu] = value;
+  }
+  u32 Load16(u32 ea) const { return (u32(ReadByte(ea)) << 8) | ReadByte(ea + 1); }
+  u32 Load32(u32 ea) const {
+    return (u32(ReadByte(ea)) << 24) | (u32(ReadByte(ea + 1)) << 16) | (u32(ReadByte(ea + 2)) << 8) |
+           ReadByte(ea + 3);
+  }
+  void Store16(u32 ea, u32 value) {
+    WriteByte(ea, uint8_t(value >> 8));
+    WriteByte(ea + 1, uint8_t(value));
+  }
+  void Store32(u32 ea, u32 value) {
+    for (int i = 0; i < 4; ++i) WriteByte(ea + i, uint8_t(value >> (24 - 8 * i)));
+  }
+  simde__m128i LoadRaw(u32 ea) const {  // ea is 16-byte aligned (the generated code masks it)
+    auto it = blocks.find(ea & ~0xFu);
+    return it != blocks.end() ? simde_mm_load_si128((const simde__m128i*)it->second.bytes)
+                              : simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea & ~0xFu));
+  }
+  void StoreRaw(u32 ea, simde__m128i raw) {
+    const u32 a = ea & ~0xFu;
+    auto [it, fresh] = blocks.try_emplace(a);
+    if (fresh) order.push_back(a);
+    simde_mm_store_si128((simde__m128i*)it->second.bytes, raw);
+  }
+  void Card(u32) {}  // the original marks the cards when it runs for real
 };
+
+// tt-nx (2026-11-29): the localized copies (tools/tt_localize_vmx.py writes them after every other post-codegen step;
+// generated code, never committed). Without the file the switches below run the recompiled functions.
+#if __has_include("generated/default/tt_localized_vmx.inc")
+#include "generated/default/tt_localized_vmx.inc"
+#define TT_HAVE_LOCALIZED_82339240 1
+#endif
 
 // The whole guest function on registers copied out of ctx. Returns true when the loop ran (the flush mode is then
 // left on, as the guest leaves it).
@@ -381,7 +446,8 @@ struct Stats {
   std::atomic<uint64_t> calls{0}, checked_calls{0}, mismatch_calls{0}, logged{0};
   std::atomic<int64_t> next_report_ns{0};
 };
-Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"}, g_stats_7d28{"sub_82337D28"};
+Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"}, g_stats_7d28{"sub_82337D28"},
+    g_stats_9240{"sub_82339240"};
 
 void MaybeReport(Stats& s, int32_t mode) {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -423,8 +489,8 @@ void RunNative(PPCContext& ctx, uint8_t* base, int32_t mode, Stats& s, Pass pass
     return;
   }
   s.checked_calls.fetch_add(1, std::memory_order_relaxed);
-  // The passes read only r1, r3-r6, r9, v1, v2 and f1 and change only the flush mode and r3, which are put back before
-  // the original runs (no copy of the whole context).
+  // The passes read only the context's registers and change only the flush mode and r3, which are put back before the
+  // original runs (no copy of the whole context; the localized copies leave ctx alone on an overlay).
   const uint32_t fpscr = ctx.fpscr.csr;
   OverlayMemory mem{base};
   mem.blocks.reserve(64);
@@ -484,4 +550,16 @@ REX_HOOK_RAW(sub_82337D28) {
   }
   RunNative<true>(ctx, base, mode, g_stats_7d28,
                   [](PPCContext& c, uint8_t* b, auto& m) { WithinRadius(c, b, m); }, __imp__sub_82337D28);
+}
+
+REX_HOOK_RAW(sub_82339240) {
+#if defined(TT_HAVE_LOCALIZED_82339240)
+  static const int32_t mode = REXCVAR_GET(tt_native_vmx_82339240);
+  if (mode != 0) {
+    RunNative(ctx, base, mode, g_stats_9240,
+              [](PPCContext& c, uint8_t* b, auto& m) { Localized_82339240(c, b, m); }, __imp__sub_82339240);
+    return;
+  }
+#endif
+  __imp__sub_82339240(ctx, base);
 }

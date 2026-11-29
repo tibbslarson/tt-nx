@@ -116,7 +116,10 @@ def cpu_steps(gen):
                  # inline copies. Every guest store outside the stack marks its 4 KB page, so Renut proves its cached
                  # vertex and index copies by the pages' cards (banjo_renut_store_cards) instead of hashing them all
                  # after every kick. REX_STORE_CARDS_OFF compiles the marks out. TT has no localized copies (--hot -).
-                 ["store_cards.py", "--gen", str(gen), "--hot", "-"]):
+                 ["store_cards.py", "--gen", str(gen), "--hot", "-"],
+                 # 2026-11-29: the localized copies of app/src/tt_native_vmx.cpp, from the final text (cards included):
+                 # app/generated/default/tt_localized_vmx.inc.
+                 ["tt_localize_vmx.py", "--gen", str(gen), "--func", "sub_82339240", "--inline", "sub_82337008"]):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
         if result.returncode != 0:
             sys.exit(f"tt_post_codegen: {step[0]} failed ({result.returncode})")
