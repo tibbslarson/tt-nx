@@ -13,6 +13,7 @@
 #include <rex/stream.h>
 #include <rex/sys_counters.h>
 #include <rex/system/xevent.h>
+#include "guest_wait_profile.h"  // tt-nx
 
 namespace rex::system {
 
@@ -76,11 +77,13 @@ void XEvent::Query(uint32_t* out_type, uint32_t* out_state) {
 
 int32_t XEvent::Set(uint32_t priority_increment, bool wait) {
   REX_SYS_CENSUS(rex::syscount::kCensusEventSet, 1);
+  NoteGuestSignal(this, handle());  // tt-nx (2026-11-29), before the waiter can run
   event_->Set();
   return 1;
 }
 
 int32_t XEvent::Pulse(uint32_t priority_increment, bool wait) {
+  NoteGuestSignal(this, handle());  // tt-nx (2026-11-29)
   event_->Pulse();
   return 1;
 }

@@ -40,6 +40,16 @@
 #include <rex/ppc/context.h>
 #include <rex/system/thread_state.h>
 #include <rex/types.h>
+#include <rex/cvar.h>
+#include <unordered_map>
+
+// tt-nx (2026-11-29): the wake profile (GuestWaitScope below).
+REXCVAR_DEFINE_BOOL(guest_wake_profile, false, "Kernel",
+                    "Wake profile of the guest waits: per waiting guest thread and per object that ended its waits "
+                    "(the one signalled last, for a wait for all), which thread signalled it, the wait time and how "
+                    "long after the signal the waiter ran (mean and max). One [wake] summary every 10 s with the "
+                    "[waits] lines. Costs a lock per event set, semaphore release and wait. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex::system {
 
@@ -228,6 +238,28 @@ uint64_t WaitKey(uint32_t kind, uint32_t lr, uint32_t lr2) {
   return (uint64_t(kind) << 62) | (uint64_t(lr2 & 0x3FFFFFFF) << 32) | lr;
 }
 
+// tt-nx (2026-11-29, guest_wake_profile): the last signal of each object (time, signalling guest thread, handle), and
+// per waiting thread and (object handle, signalling thread) what its waits that this object ended cost.
+bool WakeProfileOn() {
+  static const bool on = REXCVAR_GET(guest_wake_profile);
+  return on;
+}
+int64_t NowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+struct LastSignal {
+  int64_t ns = 0;
+  uint32_t tid = 0, handle = 0;
+};
+struct WakeStat {
+  double wait_ms = 0.0, latency_us = 0.0, max_latency_us = 0.0;
+  uint32_t n = 0, already = 0;  // already: signalled before the wait began (no wake to time)
+};
+std::mutex g_wake_mutex;
+std::unordered_map<const void*, LastSignal> g_last_signal;
+std::map<uint32_t, std::map<uint64_t, WakeStat>> g_wake_prof;  // waiter tid -> (handle << 32 | signaller tid)
+
 }  // namespace
 
 GuestWaitScope::GuestWaitScope(uint32_t kind) : kind_(kind), start_(std::chrono::steady_clock::now()) {
@@ -245,10 +277,50 @@ GuestWaitScope::GuestWaitScope(uint32_t kind) : kind_(kind), start_(std::chrono:
   }
 }
 
+void NoteGuestSignal(const void* object, uint32_t handle) {
+  if (!WakeProfileOn()) return;
+  XThread* thread = XThread::GetCurrentThread();
+  LastSignal s{NowNs(), thread ? thread->thread_id() : 0, handle};
+  std::lock_guard lock(g_wake_mutex);
+  g_last_signal[object] = s;
+}
+
+void GuestWaitScope::WokenAll(const void* const* objects, uint32_t count) {
+  if (!WakeProfileOn()) return;
+  std::lock_guard lock(g_wake_mutex);
+  int64_t latest = INT64_MIN;
+  for (uint32_t i = 0; i < count; ++i) {
+    auto it = g_last_signal.find(objects[i]);
+    if (it != g_last_signal.end() && it->second.ns > latest) {
+      latest = it->second.ns;
+      woken_ = objects[i];
+    }
+  }
+}
+
 GuestWaitScope::~GuestWaitScope() {
-  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count();
+  const auto end = std::chrono::steady_clock::now();
+  const double ms = std::chrono::duration<double, std::milli>(end - start_).count();
   XThread* thread = XThread::GetCurrentThread();
   const uint32_t tid = thread ? thread->thread_id() : 0;
+  if (woken_ && WakeProfileOn()) {
+    const int64_t end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(end.time_since_epoch()).count();
+    const int64_t start_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(start_.time_since_epoch()).count();
+    std::lock_guard lock(g_wake_mutex);
+    auto it = g_last_signal.find(woken_);
+    if (it != g_last_signal.end()) {
+      WakeStat& w = g_wake_prof[tid][(uint64_t(it->second.handle) << 32) | it->second.tid];
+      ++w.n;
+      w.wait_ms += ms;
+      if (it->second.ns < start_ns) {
+        ++w.already;
+      } else {
+        const double us = double(end_ns - it->second.ns) / 1000.0;
+        w.latency_us += us;
+        if (us > w.max_latency_us) w.max_latency_us = us;
+      }
+    }
+  }
   std::lock_guard lock(g_wait_prof_mutex);
   WaitThread& t = g_wait_prof[tid];
   if (t.name.empty() && thread) t.name = thread->name();
@@ -279,6 +351,7 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t a
   XThread::CheckTitleTermination();
   switch (result) {
     case rex::thread::WaitResult::kSuccess:
+      wait_scope.Woken(this);  // tt-nx (2026-11-29)
       WaitCallback();
       return X_STATUS_SUCCESS;
     case rex::thread::WaitResult::kUserCallback:
@@ -308,6 +381,7 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object, ui
                                  alertable ? true : false, timeout_ms);
   switch (result) {
     case rex::thread::WaitResult::kSuccess:
+      wait_scope.Woken(wait_object);  // tt-nx (2026-11-29)
       wait_object->WaitCallback();
       return X_STATUS_SUCCESS;
     case rex::thread::WaitResult::kUserCallback:
@@ -345,6 +419,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects, uint32_t wait_
     XThread::CheckTitleTermination();
     switch (result.first) {
       case rex::thread::WaitResult::kSuccess:
+        wait_scope.Woken(objects[result.second]);  // tt-nx (2026-11-29)
         objects[result.second]->WaitCallback();
 
         return X_STATUS(result.second);
@@ -366,6 +441,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects, uint32_t wait_
     XThread::CheckTitleTermination();
     switch (result) {
       case rex::thread::WaitResult::kSuccess:
+        wait_scope.WokenAll(reinterpret_cast<const void* const*>(objects), count);  // tt-nx (2026-11-29)
         for (uint32_t i = 0; i < count; i++) {
           objects[i]->WaitCallback();
         }
@@ -541,5 +617,29 @@ extern "C" void RexGuestWaitReport(double seconds, uint32_t frames) {
     }
     REXLOG_INFO("[waits] {:.1f} s, thread {:X} '{}': {:.2f} ms a frame waiting in {} waits; {}", seconds, tid, t.name,
                 t.ms / frames, t.n, top);
+  }
+  // tt-nx (2026-11-29, guest_wake_profile): per waiting thread, the four objects whose signals cost it the most wait.
+  if (!rex::system::WakeProfileOn()) return;
+  std::map<uint32_t, std::map<uint64_t, rex::system::WakeStat>> wakes;
+  {
+    std::lock_guard lock(rex::system::g_wake_mutex);
+    wakes.swap(rex::system::g_wake_prof);
+  }
+  for (auto& [tid, objs] : wakes) {
+    std::vector<std::pair<uint64_t, rex::system::WakeStat>> v(objs.begin(), objs.end());
+    double total = 0.0;
+    for (auto& e : v) total += e.second.wait_ms;
+    if (total / frames < 0.5) continue;
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.wait_ms > b.second.wait_ms; });
+    std::string top;
+    for (size_t i = 0; i < v.size() && i < 4; ++i) {
+      const auto& w = v[i].second;
+      const uint32_t timed = w.n - w.already;
+      top += fmt::format("{}object {:08X} set by thread {:X}: {:.2f} ms a frame x{} ({} already set), signal to run "
+                         "{:.0f} us mean, {:.0f} us max",
+                         i ? "; " : "", uint32_t(v[i].first >> 32), uint32_t(v[i].first), w.wait_ms / frames, w.n,
+                         w.already, timed ? w.latency_us / timed : 0.0, w.max_latency_us);
+    }
+    REXLOG_INFO("[wake] {:.1f} s, thread {:X}: {}", seconds, tid, top);
   }
 }

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <map>
+#include <mutex>
 
 #include <fmt/format.h>
 
@@ -63,6 +65,22 @@ std::atomic<uint32_t> g_guest_layout_gen{0};
 std::atomic<int32_t> g_guest_main_core{0};
 thread_local uint32_t t_layout_applied = 0;
 thread_local uint8_t t_guest_kind = 0;
+// tt-nx (2026-11-29, RexSetGuestThreadPreferredCores): preferred cores for chosen guest threads, named by their entry
+// point (the guest start address; 0 = the main thread) and their number among the threads made with that entry (1 =
+// the first), so a rule means the same thread in every run; or (entry 0xFFFFFFFF) by guest thread id, as the [waits]
+// lines print it. Only the preferred core changes, never the mask: Horizon
+// may still run the thread on any of the process's cores, so nothing can be starved. Applied by each thread to itself
+// at its next wait (as the core layout above).
+struct PreferredCoreRule {
+  uint32_t entry, ordinal;
+  int core;
+};
+constexpr size_t kMaxPreferredCoreRules = 16;
+PreferredCoreRule g_pref_rules[kMaxPreferredCoreRules];
+std::atomic<uint32_t> g_pref_rule_count{0};
+std::atomic<uint32_t> g_pref_gen{0};
+thread_local uint32_t t_pref_applied = 0;
+thread_local uint32_t t_entry = 0, t_entry_ordinal = 0, t_thread_id = 0;
 }  // namespace
 #endif
 
@@ -70,9 +88,12 @@ namespace rex::system {
 
 // sa2-nx (2026-10-20): RexSetGuestThreadCoreLayout's layout applied by the calling thread to itself, once per layout
 // (a guest thread's own svcSetThreadCoreMask: it never waits for another thread). Called at every guest wait.
+static void ApplyGuestPreferredCore();  // tt-nx (2026-11-29), below
+
 void ApplyGuestCoreLayoutAtWait() {
 #if REX_PLATFORM_SWITCH
   const uint32_t gen = g_guest_layout_gen.load(std::memory_order_acquire);
+  ApplyGuestPreferredCore();  // tt-nx (2026-11-29)
   if (gen == 0 || gen == t_layout_applied) return;
   t_layout_applied = gen;
   if (t_guest_kind == 1) {
@@ -81,6 +102,27 @@ void ApplyGuestCoreLayoutAtWait() {
   } else if (t_guest_kind == 2) {
     const uint32_t mask = g_guest_core_mask.load(std::memory_order_relaxed);
     if (mask) RexSwitchSetCurrentThreadMask(g_guest_core_preferred.load(std::memory_order_relaxed), mask);
+  }
+#endif
+}
+
+// tt-nx (2026-11-29): RexSetGuestThreadPreferredCores's rules, applied by the calling guest thread to itself.
+static void ApplyGuestPreferredCore() {
+#if REX_PLATFORM_SWITCH
+  const uint32_t gen = g_pref_gen.load(std::memory_order_acquire);
+  if (gen == 0 || gen == t_pref_applied || t_guest_kind == 0) return;
+  t_pref_applied = gen;
+  const uint32_t entry = t_guest_kind == 1 ? 0 : t_entry;
+  const uint32_t n = g_pref_rule_count.load(std::memory_order_acquire);
+  for (uint32_t i = 0; i < n; ++i) {
+    const PreferredCoreRule& r = g_pref_rules[i];
+    const bool match = r.entry == 0xFFFFFFFFu ? r.ordinal == t_thread_id
+                                              : r.entry == entry && (entry == 0 || r.ordinal == t_entry_ordinal);
+    if (!match) continue;
+    const bool ok = RexSwitchSetCurrentThreadCore(r.core);
+    REXSYS_INFO("[threads] guest thread {:X} (entry {:08X} #{}): preferred core {} ({})", t_thread_id, entry,
+                t_entry_ordinal, r.core, ok ? "set" : "refused");
+    return;
   }
 #endif
 }
@@ -497,10 +539,23 @@ X_STATUS XThread::Create() {
   // Always retain when starting - the thread owns itself until exited.
   RetainHandle();
 
+  // tt-nx (2026-11-29): this thread's number among the guest threads made with its entry point (creation order), for
+  // RexSetGuestThreadPreferredCores, and one log line per guest thread so the rules can name it.
+  uint32_t entry_ordinal = 0;
+  if (guest_thread_) {
+    static std::mutex ordinal_mutex;
+    static std::map<uint32_t, uint32_t> ordinals;
+    std::lock_guard lock(ordinal_mutex);
+    entry_ordinal = ++ordinals[main_thread_ ? 0u : creation_params_.start_address];
+    REXSYS_INFO("[threads] guest thread {:X}: entry {:08X} #{}{}, context {:08X}, flags {:08X}", thread_id_,
+                creation_params_.start_address, entry_ordinal, main_thread_ ? " (main)" : "",
+                creation_params_.start_context, creation_params_.creation_flags);
+  }
+
   rex::thread::Thread::CreationParameters params;
   params.stack_size = 16_MiB;  // Allocate a big host stack.
   params.create_suspended = true;
-  thread_ = rex::thread::Thread::Create(params, [this]() {
+  thread_ = rex::thread::Thread::Create(params, [this, entry_ordinal]() {
     rex::initialize_seh_thread();
 #if REX_PLATFORM_SWITCH
     RexSwitchSetCurrentThreadPriority(SwitchPriorityFor(guest_thread_, thread_name_));
@@ -515,6 +570,12 @@ X_STATUS XThread::Create() {
         RexSwitchSetCurrentThreadMask(g_guest_core_preferred.load(std::memory_order_relaxed), mask);
     }
     t_guest_kind = guest_thread_ ? (main_thread_ ? 1 : 2) : 0;  // sa2-nx: ApplyGuestCoreLayoutAtWait
+    t_entry = creation_params_.start_address;  // tt-nx (2026-11-29): RexSetGuestThreadPreferredCores
+    t_entry_ordinal = entry_ordinal;
+    t_thread_id = thread_id_;
+    ApplyGuestPreferredCore();
+#else
+    (void)entry_ordinal;
 #endif
     runtime::ThreadState::Bind(thread_state_.get());
 
@@ -1585,6 +1646,26 @@ extern "C" uint32_t RexSetGuestThreadCoreLayout(int main_core, uint32_t others_m
   (void)main_core;
   (void)others_mask;
   (void)others_preferred;
+  return 0;
+#endif
+}
+
+// tt-nx (2026-11-29): preferred cores for chosen guest threads (see PreferredCoreRule above). rules holds count
+// triples (entry point or 0 for the main thread, number among that entry's threads, core). Each guest thread takes its
+// rule at its next wait (or at its start, if made later). Returns the number of rules kept.
+extern "C" uint32_t RexSetGuestThreadPreferredCores(const uint32_t* rules, uint32_t count) {
+#if REX_PLATFORM_SWITCH
+  if (count > kMaxPreferredCoreRules) count = kMaxPreferredCoreRules;
+  g_pref_rule_count.store(0, std::memory_order_release);
+  for (uint32_t i = 0; i < count; ++i)
+    g_pref_rules[i] = {rules[3 * i], rules[3 * i + 1], int(rules[3 * i + 2])};
+  g_pref_rule_count.store(count, std::memory_order_release);
+  g_pref_gen.fetch_add(1, std::memory_order_acq_rel);
+  rex::system::ApplyGuestCoreLayoutAtWait();  // the caller's own, now
+  return count;
+#else
+  (void)rules;
+  (void)count;
   return 0;
 #endif
 }

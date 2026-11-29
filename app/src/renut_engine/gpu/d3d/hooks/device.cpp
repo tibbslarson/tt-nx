@@ -22,6 +22,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -64,6 +65,8 @@ using namespace renut::gpu;
 static std::atomic<uint64_t> g_tt_game_frames{0};
 // sa2-nx (2026-10-20, tt_renut_core_layout): the SDK's core layout (system/xthread.cpp).
 extern "C" uint32_t RexSetGuestThreadCoreLayout(int main_core, uint32_t others_mask, int others_preferred);
+// tt-nx (2026-11-29, tt_thread_cores): preferred cores for chosen guest threads (system/xthread.cpp).
+extern "C" uint32_t RexSetGuestThreadPreferredCores(const uint32_t* rules, uint32_t count);
 
 // Kernel exports the device code uses.
 REX_IMPORT(__imp__rex_GetCurrentThreadId, GuestGetCurrentThreadId, u32());
@@ -875,6 +878,51 @@ REXCVAR_DEFINE_BOOL(tt_renut_core_layout, true, "TT/Renderer",
                     "thread) is pinned to core 0 and every other guest thread gets cores 1-2 (the render thread is on "
                     "core 1), so no game thread time-slices with it. Off: every guest thread on any core, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tt-nx (2026-11-29): preferred cores (never masks) for chosen guest threads, set at the first Swap.
+REXCVAR_DEFINE_STRING(tt_thread_cores, "", "TT/Renderer",
+                      "Preferred cores for chosen guest threads, set at the first Swap: comma-separated rules "
+                      "\"who=core\", who = main (the guest main thread), tN (guest thread id N in hex, as the [waits] "
+                      "lines print it) or EEEEEEEE#K (the K-th guest thread made with entry point EEEEEEEE, as the "
+                      "[threads] lines print it). Only the preferred core changes: Horizon may still move the thread "
+                      "to the process's other cores. Empty (default): no change. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+#if REX_PLATFORM_SWITCH
+namespace {
+// "main=0,t13=2,820FAE38#2=0" -> triples (entry or 0 for main or 0xFFFFFFFF for a thread id, number or id, core).
+std::vector<uint32_t> ParseThreadCores(const std::string& spec, std::string& bad) {
+  std::vector<uint32_t> rules;
+  size_t pos = 0;
+  while (pos < spec.size()) {
+    size_t end = spec.find(',', pos);
+    if (end == std::string::npos) end = spec.size();
+    std::string item = spec.substr(pos, end - pos);
+    pos = end + 1;
+    item.erase(std::remove(item.begin(), item.end(), ' '), item.end());
+    if (item.empty()) continue;
+    const size_t eq = item.find('=');
+    char* tail = nullptr;
+    const long core = eq == std::string::npos ? -1 : std::strtol(item.c_str() + eq + 1, &tail, 10);
+    if (core < 0 || core > 2 || (tail && *tail)) {
+      bad += item + " ";
+      continue;
+    }
+    const std::string who = item.substr(0, eq);
+    if (who == "main") {
+      rules.insert(rules.end(), {0u, 0u, uint32_t(core)});
+    } else if (who.size() > 1 && who[0] == 't') {
+      rules.insert(rules.end(), {0xFFFFFFFFu, uint32_t(std::strtoul(who.c_str() + 1, nullptr, 16)), uint32_t(core)});
+    } else if (const size_t hash = who.find('#'); hash != std::string::npos) {
+      rules.insert(rules.end(), {uint32_t(std::strtoul(who.substr(0, hash).c_str(), nullptr, 16)),
+                                 uint32_t(std::strtoul(who.c_str() + hash + 1, nullptr, 10)), uint32_t(core)});
+    } else {
+      bad += item + " ";
+    }
+  }
+  return rules;
+}
+}  // namespace
+#endif
 
 // tt-nx (step 7e): Swap in two halves around Table Tennis's own Swap (hooked at the end of this file): what goes before
 // the game's Swap, and the frame queued after it. The game's Swap does the device's bookkeeping itself (the front
@@ -893,6 +941,14 @@ uint64_t SwapBegin(u32 device_va) {
       const uint32_t moved = RexSetGuestThreadCoreLayout(0, 0x6, 2);
       RGPU_INFO("[renut] tt_renut_core_layout: the guest main thread on core 0, the other guest threads on cores "
                   "1-2 ({} threads set)", moved);
+    }
+    // tt-nx (2026-11-29, tt_thread_cores)
+    if (const std::string spec = REXCVAR_GET(tt_thread_cores); !spec.empty()) {
+      std::string bad;
+      const std::vector<uint32_t> rules = ParseThreadCores(spec, bad);
+      const uint32_t kept = RexSetGuestThreadPreferredCores(rules.data(), uint32_t(rules.size() / 3));
+      RGPU_INFO("[renut] tt_thread_cores \"{}\": {} rules{}{}", spec, kept, bad.empty() ? "" : ", not understood: ",
+                bad);
     }
 #endif
   }
