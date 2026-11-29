@@ -41,6 +41,12 @@ REXCVAR_DEFINE_INT32(tt_native_vmx, 0, "TT/CPU",
                      "start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_native_vmx_verify_every, 16, "TT/CPU",
+                     "Verify mode of the native functions: check every Nth call of each (the native version and the "
+                     "recompiled one both run and are compared); the other calls run the native version alone. 1 = "
+                     "check every call (slow: the game runs at a few fps). Read at start")
+    .range(1, 1 << 20)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, 0, "TT/CPU",
                      "Native sub_82340DB8 (the cloth constraints with square roots): 0 = the recompiled one (default), "
                      "1 = native, 2 = verify. Read at start")
@@ -305,7 +311,7 @@ void SqrtConstraintPass(PPCContext& ctx, uint8_t* base, Memory& mem) {
 
 struct Stats {
   const char* name;
-  std::atomic<uint64_t> calls{0}, mismatch_calls{0}, logged{0};
+  std::atomic<uint64_t> calls{0}, checked_calls{0}, mismatch_calls{0}, logged{0};
   std::atomic<int64_t> next_report_ns{0};
 };
 Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"};
@@ -318,8 +324,8 @@ void MaybeReport(Stats& s, int32_t mode) {
   if (now < next) return;
   if (!s.next_report_ns.compare_exchange_strong(next, now + 10'000'000'000LL)) return;
   if (next == 0) return;  // the first call only starts the clock
-  REXLOG_INFO("[native vmx] {} ({}): {} calls, {} with a difference", s.name, mode == 2 ? "verify" : "native",
-              s.calls.load(), s.mismatch_calls.load());
+  REXLOG_INFO("[native vmx] {} ({}): {} calls, {} checked, {} with a difference", s.name,
+              mode == 2 ? "verify" : "native", s.calls.load(), s.checked_calls.load(), s.mismatch_calls.load());
 }
 
 void LogMismatch(Stats& s, PPCContext& ctx, const char* what, u32 address, const uint8_t* native,
@@ -339,17 +345,23 @@ void LogMismatch(Stats& s, PPCContext& ctx, const char* what, u32 address, const
 // every 16-byte block the native pass wrote (particles and the guest stack) with what the original left there.
 template <typename Pass, typename Original>
 void RunNative(PPCContext& ctx, uint8_t* base, int32_t mode, Stats& s, Pass pass, Original original) {
-  s.calls.fetch_add(1, std::memory_order_relaxed);
-  if (mode == 1) {
+  static const uint32_t every = uint32_t(REXCVAR_GET(tt_native_vmx_verify_every));
+  const uint64_t n = s.calls.fetch_add(1, std::memory_order_relaxed);
+  // Mode 1, and in verify mode every call but each Nth: the native pass alone.
+  if (mode == 1 || (every > 1 && n % every != 0)) {
     DirectMemory mem{base};
     pass(ctx, base, mem);
     MaybeReport(s, mode);
     return;
   }
-  PPCContext copy = ctx;
+  s.checked_calls.fetch_add(1, std::memory_order_relaxed);
+  // The passes read only r1, r3-r6, r9 and f1 and change only the flush mode, which is put back before the original
+  // runs (no copy of the whole context).
   const uint32_t fpscr = ctx.fpscr.csr;
   OverlayMemory mem{base};
-  pass(copy, base, mem);
+  mem.blocks.reserve(64);
+  mem.order.reserve(64);
+  pass(ctx, base, mem);
   ctx.fpscr.restoreGuestBits(fpscr);
   original(ctx, base);
   bool same = true;
