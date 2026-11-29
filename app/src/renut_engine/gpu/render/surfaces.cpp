@@ -52,6 +52,18 @@ REXCVAR_DEFINE_INT32(tt_renut_msaa, 0, "TT/Renderer",
     .range(0, 8)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// tt-nx (2026-11-29): Table Tennis renders its main scene into 4x multisampled targets (the 360's EDRAM made that
+// cheap); on the Switch it is a large part of the GPU time once the CPU is fast enough. A cap for the game's own
+// multisampled targets, the ones made while the game tiles (g_tiling_width / g_tiling_height: SetTilingExtentLocked).
+// Other multisampled surfaces (Direct3D's fast Clear aliases) keep their samples. Resolves of a single-sample
+// target copy instead of averaging; alpha to coverage becomes an alpha test (banjo_renut_alpha_to_mask_test).
+REXCVAR_DEFINE_INT32(tt_renut_msaa_cap, 0, "TT/Renderer",
+                     "Renut's renderer: the most samples the game's own multisampled scene targets get: 0 = the "
+                     "game's own (4x, default), 2 = 2x, 1 = off (single-sample). Fewer samples cost less GPU time "
+                     "and give rougher edges. Read at start")
+    .range(0, 4)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace renut::gpu {
 
 namespace {
@@ -208,6 +220,19 @@ bool BuildTarget(HostSurface &surface, const d3d::SurfaceDesc &desc, uint32_t mi
   const uint32_t host_height = surface.scale.Size(surface.height);
   surface.depth = d3d::IsDepthFormat(surface.format_word);
   surface.samples = SampleCount(surface.info_word);
+  if (surface.samples != plume::RenderSampleCount::COUNT_1 && g_tiling_width && g_tiling_height) {
+    // tt-nx (tt_renut_msaa_cap): the tiled scene targets with fewer samples.
+    static const int32_t cap = REXCVAR_GET(tt_renut_msaa_cap);
+    if (cap == 1) {
+      surface.samples = plume::RenderSampleCount::COUNT_1;
+    } else if (cap == 2 && surface.samples == plume::RenderSampleCount::COUNT_4) {
+      surface.samples = plume::RenderSampleCount::COUNT_2;
+    }
+    static uint32_t logged = 0;
+    if (cap && logged++ < 4)
+      RGPU_INFO("Scene target {:08X}: {}x{}, {} samples (tt_renut_msaa_cap {})", surface.guest_va, surface.width,
+                surface.height, u32(surface.samples), cap);
+  }
   if (surface.samples == plume::RenderSampleCount::COUNT_1) {
     // sa2-nx (2026-10-20, tt_renut_msaa): the game's single-sample targets multisampled on the host.
     static const plume::RenderSampleCounts forced = [] {
