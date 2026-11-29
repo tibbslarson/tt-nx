@@ -111,7 +111,20 @@ struct CRRegister {
 #endif
   }
 
+  // tt-nx (2026-11-29): on AArch64 the full-mask case (the generator's only: 0xF here, 0xFFFF below) without building
+  // movemask's bit mask (AND with lane bits, shifts and an ADDV, then compares): "all sign bits set" is the minimum of
+  // the sign bits, "none set" their maximum. The same truth table for every input (sdk/tests/cr_from_mask_test.cpp).
   inline void setFromMask(simde__m128 mask, int imm) noexcept {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+    if (imm == 0xF) {
+      const uint32x4_t sign = vshrq_n_u32(vreinterpretq_u32_f32(mask), 31);
+      lt = vminvq_u32(sign) != 0;
+      gt = 0;
+      eq = vmaxvq_u32(sign) == 0;
+      so = 0;
+      return;
+    }
+#endif
     int m = simde_mm_movemask_ps(mask);
     lt = m == imm;
     gt = 0;
@@ -120,6 +133,16 @@ struct CRRegister {
   }
 
   inline void setFromMask(simde__m128i mask, int imm) noexcept {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+    if (imm == 0xFFFF) {
+      const uint8x16_t sign = vshrq_n_u8(vreinterpretq_u8_s64(mask), 7);
+      lt = vminvq_u8(sign) != 0;
+      gt = 0;
+      eq = vmaxvq_u8(sign) == 0;
+      so = 0;
+      return;
+    }
+#endif
     int m = simde_mm_movemask_epi8(mask);
     lt = m == imm;
     gt = 0;

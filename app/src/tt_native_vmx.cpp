@@ -52,6 +52,11 @@ REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, 0, "TT/CPU",
                      "1 = native, 2 = verify. Read at start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_native_vmx_82337d28, 0, "TT/CPU",
+                     "Native sub_82337D28 (the points within a radius of a centre, by an index list): 0 = the "
+                     "recompiled one (default), 1 = native, 2 = verify. Read at start")
+    .range(0, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace {
 
@@ -309,12 +314,54 @@ void SqrtConstraintPass(PPCContext& ctx, uint8_t* base, Memory& mem) {
   }
 }
 
+// sub_82337D28: which points of a list lie within a radius of a centre. r3 = the number of entries (signed), r4 = the
+// points (16-byte vectors), r5 = the list (u32 point indices), r6 = the output list, v1 = the squared radius (compared
+// per lane), v2 = the centre. The guest takes the list 32 entries at a time (the count rounded up to a multiple of 32:
+// it reads the list past the count, as here) and compacts without branches: for each entry, in order,
+//   d = P[i] - v2, D = dot3(d, d), out[c] = i, c += (v1 > D in all four lanes)
+// and returns c in r3. The comparison's "all four" is cr6.lt of vcmpgtfp. (setFromMask, the generated code's own
+// form). Vector arithmetic in flush mode, enabled as the generated code does when the loop runs. The recompiled code
+// keeps the non-volatile registers in locals (no save to the guest stack), so the output words are all it writes. The
+// callers pass an output on their stack and a list elsewhere; a list that overlaps the output (where the guest's
+// interleaving of loads and stores would matter) runs the recompiled function instead.
+template <typename Memory>
+void WithinRadius(PPCContext& ctx, uint8_t* base, Memory& mem) {
+  const int32_t count = ctx.r3.s32;
+  const u32 r4 = ctx.r4.u32, r5 = ctx.r5.u32, r6 = ctx.r6.u32;
+  u32 c = 0;
+  if (count > 0) {
+    ctx.fpscr.enableFlushMode();
+    const simde__m128 radius = simde_mm_load_ps(ctx.v1.f32), centre = simde_mm_load_ps(ctx.v2.f32);
+    int32_t k = 0;
+    do {
+      for (int j = 0; j < 32; ++j) {
+        const u32 index = REX_LOAD_U32(r5 + u32(k + j) * 4u);
+        const simde__m128 d = simde_mm_sub_ps(mem.Load(r4 + (index << 4)), centre);
+        const simde__m128 dd = simde_mm_dp_ps(d, d, 0xEF);
+        mem.StoreWord(r6 + (c << 2), index);
+        PPCCRRegister cr{};
+        cr.setFromMask(simde_mm_cmpgt_ps(radius, dd), 0xF);
+        c += cr.lt;
+      }
+      k += 32;
+    } while (k < count);
+  }
+  ctx.r3.u64 = c;
+}
+
+bool ListOverlapsOutput(const PPCContext& ctx) {
+  if (ctx.r3.s32 <= 0) return false;
+  const uint64_t bytes = (uint64_t(ctx.r3.u32 + 31u) & ~31ull) * 4u;
+  const uint64_t list = ctx.r5.u32, out = ctx.r6.u32;
+  return list < out + bytes && out < list + bytes;
+}
+
 struct Stats {
   const char* name;
   std::atomic<uint64_t> calls{0}, checked_calls{0}, mismatch_calls{0}, logged{0};
   std::atomic<int64_t> next_report_ns{0};
 };
-Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"};
+Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"}, g_stats_7d28{"sub_82337D28"};
 
 void MaybeReport(Stats& s, int32_t mode) {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -342,8 +389,9 @@ void LogMismatch(Stats& s, PPCContext& ctx, const char* what, u32 address, const
 }
 
 // mode 1: the native pass; mode 2: the native pass on an overlay, then the original for real, then the comparison of
-// every 16-byte block the native pass wrote (particles and the guest stack) with what the original left there.
-template <typename Pass, typename Original>
+// every 16-byte block the native pass wrote (particles and the guest stack) with what the original left there, and with
+// kResultR3 the r3 both return.
+template <bool kResultR3 = false, typename Pass, typename Original>
 void RunNative(PPCContext& ctx, uint8_t* base, int32_t mode, Stats& s, Pass pass, Original original) {
   static const uint32_t every = uint32_t(REXCVAR_GET(tt_native_vmx_verify_every));
   const uint64_t n = s.calls.fetch_add(1, std::memory_order_relaxed);
@@ -355,16 +403,25 @@ void RunNative(PPCContext& ctx, uint8_t* base, int32_t mode, Stats& s, Pass pass
     return;
   }
   s.checked_calls.fetch_add(1, std::memory_order_relaxed);
-  // The passes read only r1, r3-r6, r9 and f1 and change only the flush mode, which is put back before the original
-  // runs (no copy of the whole context).
+  // The passes read only r1, r3-r6, r9, v1, v2 and f1 and change only the flush mode and r3, which are put back before
+  // the original runs (no copy of the whole context).
   const uint32_t fpscr = ctx.fpscr.csr;
   OverlayMemory mem{base};
   mem.blocks.reserve(64);
   mem.order.reserve(64);
+  const PPCRegister r3_in = ctx.r3;
   pass(ctx, base, mem);
+  const uint64_t native_r3 = ctx.r3.u64;
+  ctx.r3 = r3_in;
   ctx.fpscr.restoreGuestBits(fpscr);
   original(ctx, base);
   bool same = true;
+  if (kResultR3 && ctx.r3.u64 != native_r3) {
+    same = false;
+    if (s.logged.fetch_add(1, std::memory_order_relaxed) < 16)
+      REXLOG_ERROR("[native vmx] DIFFERENCE {} r3: native {} recompiled {} (count {} r4 {:08X} r5 {:08X} r6 {:08X})",
+                   s.name, native_r3, ctx.r3.u64, r3_in.s32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
+  }
   for (u32 a : mem.order) {
     const uint8_t* native = mem.blocks[a].bytes;
     const uint8_t* guest = (const uint8_t*)REX_RAW_ADDR(a);
@@ -397,4 +454,14 @@ REX_HOOK_RAW(sub_82340DB8) {
   }
   RunNative(ctx, base, mode, g_stats_0db8,
             [](PPCContext& c, uint8_t* b, auto& m) { SqrtConstraintPass(c, b, m); }, __imp__sub_82340DB8);
+}
+
+REX_HOOK_RAW(sub_82337D28) {
+  static const int32_t mode = REXCVAR_GET(tt_native_vmx_82337d28);
+  if (mode == 0 || ListOverlapsOutput(ctx)) {
+    __imp__sub_82337D28(ctx, base);
+    return;
+  }
+  RunNative<true>(ctx, base, mode, g_stats_7d28,
+                  [](PPCContext& c, uint8_t* b, auto& m) { WithinRadius(c, b, m); }, __imp__sub_82337D28);
 }
