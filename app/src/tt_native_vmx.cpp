@@ -41,6 +41,11 @@ REXCVAR_DEFINE_INT32(tt_native_vmx, 0, "TT/CPU",
                      "start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, 0, "TT/CPU",
+                     "Native sub_82340DB8 (the cloth constraints with square roots): 0 = the recompiled one (default), "
+                     "1 = native, 2 = verify. Read at start")
+    .range(0, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace {
 
@@ -54,6 +59,7 @@ struct DirectMemory {
     simde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(ea & ~0xFu), REX_BSWAP128(simde_mm_castps_si128(v)));
   }
   void StoreWord(u32 ea, u32 value) { REX_STORE_U32(ea, value); }
+  void StoreHalf(u32 ea, uint16_t value) { REX_STORE_U16(ea, value); }
 };
 
 struct OverlayMemory {
@@ -88,6 +94,16 @@ struct OverlayMemory {
     const u32 be = __builtin_bswap32(value);
     std::memcpy(it->second.bytes + (ea & 0xFu), &be, 4);
     words[ea] = value;
+  }
+  void StoreHalf(u32 ea, uint16_t value) {
+    const u32 a = ea & ~0xFu;
+    auto [it, fresh] = blocks.try_emplace(a);
+    if (fresh) {
+      order.push_back(a);
+      std::memcpy(it->second.bytes, REX_RAW_ADDR(a), 16);
+    }
+    const uint16_t be = __builtin_bswap16(value);
+    std::memcpy(it->second.bytes + (ea & 0xFu), &be, 2);
   }
   // The scalar loads of the indices see the guest's own memory: the function never writes its records.
 };
@@ -168,32 +184,185 @@ void ConstraintPass(PPCContext& ctx, uint8_t* base, Memory& mem) {
   }
 }
 
-std::atomic<uint64_t> g_calls{0}, g_mismatch_calls{0}, g_logged{0};
-std::atomic<int64_t> g_next_report_ns{0};
+// sub_82340DB8: the distance constraints with true lengths (the other cloth pass of the same callers). Arguments:
+// r3 = count (signed), r4 = particles, r5 = a second particle array (Q, the previous positions), r6 = the 16-byte
+// records (u16 a, u16 b, W1 W2 W3), r9 = a vector argument (the selected value when W1 <= D), f1 = a factor.
+// Per constraint and lane (symbolic run: all eight unrolled constraints the same, except that constraint 0 multiplies
+// (K1 * Y) * NR where the others multiply NR * (K1 * Y)):
+//   d = Pa - Pb, D = dot3(d, d), rs = 1 / sqrt(D), dn = d * rs, L = 1 / rs
+//   rw = 1 / sqrt(W1), Y = (rw == KE) ? KC : rw, NR = -((W1 * (Y * Y)) - K0), Yr = NR * (K1 * Y) + Y
+//   T = L - W1 * Yr, sel = (W1 > D) ? W3 : V9
+//   Pa' = dn * (T * ((KC - W2) * sel)) + Pa, Pb' = dn * (T * ((K0 - W2) * sel)) + Pb
+//   e = (Qa - Pa) - (Qb - Pb), g = dot3(e, dn) * F1
+//   Qa' = dn * (g * (KC - W2)) + Qa, Qb' = dn * (g * (K0 - W2)) + Qb
+// (vrsqrtefp and vrefp are exact in the generated code: 1 / sqrt(x) and 1 / x.) D, rs, L and rw are the same in all
+// four lanes, so four constraints share each division and square root. The guest's frame (stwu r1,-944) holds the
+// back chain, f1, the group count and the particle addresses of the last group; they are written as the guest does.
+template <typename Memory>
+void SqrtConstraintPass(PPCContext& ctx, uint8_t* base, Memory& mem) {
+  const u32 sp0 = ctx.r1.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32, r6 = ctx.r6.u32, r9 = ctx.r9.u32;
+  const int32_t count = ctx.r3.s32;
+  const u32 sp = sp0 - 944;
+  mem.StoreWord(sp, sp0);  // stwu r1,-944(r1): the back chain
+  REX_FLUSH_KNOWN_OFF();
+  PPCRegister temp{};
+  temp.f32 = float(ctx.f1.f64);
+  mem.StoreWord(sp + 80, temp.u32);  // stfs f1,80(r1)
+  const simde__m128 f1v = mem.Load(sp + 80);
+  const simde__m128 F1 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(f1v), 0xFF));
+  if (count <= 0) return;
+  const u32 groups = ((u32(count) - 1u) >> 3) + 1;
+  mem.StoreWord(sp + 76, groups);
+  const simde__m128 v9arg = mem.Load(r9);
+  const simde__m128 kc = mem.Load(0x82606750u);  // v13
+  const simde__m128 k1 = mem.Load(0x825CB7D0u);  // v11
+  const simde__m128 k0 = mem.Load(0x825CB7C0u);  // v0
+  const simde__m128 ke = mem.Load(0x82619BF0u);  // v12
+  const simde__m128 one = simde_mm_set1_ps(1);
+  const simde__m128 sign = simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)));
+  // The frame slots of the particle addresses (the guest keeps b6 and b7 in registers, and b7's raw index at +16).
+  static constexpr int kSlotA[8] = {20, 28, 36, 44, 52, 60, 68, 72};
+  static constexpr int kSlotB[6] = {24, 32, 40, 48, 56, 64};
+  u32 rec = r6;
+  for (u32 g = 0; g < groups; ++g, rec += 128) {
+    u32 ea_a[8], ea_b[8], eq_a[8], eq_b[8];
+    simde__m128 recv[8], pa[8], pb[8], qa[8], qb[8];
+    for (int k = 0; k < 8; ++k) {
+      const u32 r = rec + 16 * k;
+      const u32 ia = u32(REX_LOAD_U16(r + 0)) << 4, ib = u32(REX_LOAD_U16(r + 2)) << 4;
+      ea_a[k] = ia + r4;
+      ea_b[k] = ib + r4;
+      eq_a[k] = ia + r5;
+      eq_b[k] = ib + r5;
+    }
+    mem.StoreHalf(sp + 16, REX_LOAD_U16(rec + 114));
+    for (int k = 0; k < 8; ++k) mem.StoreWord(sp + kSlotA[k], ea_a[k]);
+    for (int k = 0; k < 6; ++k) mem.StoreWord(sp + kSlotB[k], ea_b[k]);
+    for (int k = 0; k < 8; ++k) {
+      recv[k] = mem.Load(rec + 16 * k);
+      pa[k] = mem.Load(ea_a[k]);
+      pb[k] = mem.Load(ea_b[k]);
+      qa[k] = mem.Load(eq_a[k]);
+      qb[k] = mem.Load(eq_b[k]);
+    }
+    ctx.fpscr.enableFlushMode();  // as the generated code, before the group's vector arithmetic
+    simde__m128 w1[8], w2[8], w3[8], d[8], dd[8];
+    for (int k = 0; k < 8; ++k) {
+      const simde__m128i rv = simde_mm_castps_si128(recv[k]);
+      w1[k] = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(rv, 0xAA));
+      w2[k] = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(rv, 0x55));
+      w3[k] = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(rv, 0x00));
+      d[k] = simde_mm_sub_ps(pa[k], pb[k]);
+      dd[k] = simde_mm_dp_ps(d[k], d[k], 0xEF);
+    }
+    simde__m128 npa[8], npb[8], nqa[8], nqb[8];
+    for (int q = 0; q < 8; q += 4) {
+      auto pack = [&](const simde__m128* x) {
+        return simde_mm_movelh_ps(simde_mm_unpacklo_ps(x[q], x[q + 1]), simde_mm_unpacklo_ps(x[q + 2], x[q + 3]));
+      };
+      const simde__m128 rsp = simde_mm_div_ps(one, simde_mm_sqrt_ps(pack(dd)));  // vrsqrtefp of D
+      const simde__m128 lp = simde_mm_div_ps(one, rsp);                          // vrefp of rs
+      const simde__m128 rwp = simde_mm_div_ps(one, simde_mm_sqrt_ps(pack(w1)));  // vrsqrtefp of W1
+      const simde__m128 rs4[4] = {simde_mm_shuffle_ps(rsp, rsp, 0x00), simde_mm_shuffle_ps(rsp, rsp, 0x55),
+                                  simde_mm_shuffle_ps(rsp, rsp, 0xAA), simde_mm_shuffle_ps(rsp, rsp, 0xFF)};
+      const simde__m128 l4[4] = {simde_mm_shuffle_ps(lp, lp, 0x00), simde_mm_shuffle_ps(lp, lp, 0x55),
+                                 simde_mm_shuffle_ps(lp, lp, 0xAA), simde_mm_shuffle_ps(lp, lp, 0xFF)};
+      const simde__m128 rw4[4] = {simde_mm_shuffle_ps(rwp, rwp, 0x00), simde_mm_shuffle_ps(rwp, rwp, 0x55),
+                                  simde_mm_shuffle_ps(rwp, rwp, 0xAA), simde_mm_shuffle_ps(rwp, rwp, 0xFF)};
+      for (int j = 0; j < 4; ++j) {
+        const int k = q + j;
+        const simde__m128 dn = simde_mm_mul_ps(d[k], rs4[j]);
+        const simde__m128 y = simde_mm_castsi128_ps(REX_VSEL(simde_mm_castps_si128(simde_mm_cmpeq_ps(rw4[j], ke)),
+                                                             simde_mm_castps_si128(rw4[j]), simde_mm_castps_si128(kc)));
+        const simde__m128 nr =
+            simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(w1[k], simde_mm_mul_ps(y, y)), k0), sign);
+        const simde__m128 k1y = simde_mm_mul_ps(k1, y);
+        const simde__m128 yr = simde_mm_add_ps(k == 0 ? simde_mm_mul_ps(k1y, nr) : simde_mm_mul_ps(nr, k1y), y);
+        const simde__m128 t = simde_mm_sub_ps(l4[j], simde_mm_mul_ps(w1[k], yr));
+        const simde__m128 sel =
+            simde_mm_castsi128_ps(REX_VSEL(simde_mm_castps_si128(simde_mm_cmpgt_ps(w1[k], dd[k])),
+                                           simde_mm_castps_si128(v9arg), simde_mm_castps_si128(w3[k])));
+        const simde__m128 ca = simde_mm_sub_ps(kc, w2[k]), cb = simde_mm_sub_ps(k0, w2[k]);
+        npa[k] = simde_mm_add_ps(simde_mm_mul_ps(dn, simde_mm_mul_ps(t, simde_mm_mul_ps(ca, sel))), pa[k]);
+        npb[k] = simde_mm_add_ps(simde_mm_mul_ps(dn, simde_mm_mul_ps(t, simde_mm_mul_ps(cb, sel))), pb[k]);
+        const simde__m128 e = simde_mm_sub_ps(simde_mm_sub_ps(qa[k], pa[k]), simde_mm_sub_ps(qb[k], pb[k]));
+        const simde__m128 gq = simde_mm_mul_ps(simde_mm_dp_ps(e, dn, 0xEF), F1);
+        nqa[k] = simde_mm_add_ps(simde_mm_mul_ps(dn, simde_mm_mul_ps(gq, ca)), qa[k]);
+        nqb[k] = simde_mm_add_ps(simde_mm_mul_ps(dn, simde_mm_mul_ps(gq, cb)), qb[k]);
+      }
+    }
+    for (int k = 0; k < 8; ++k) {
+      mem.Store(ea_a[k], npa[k]);
+      mem.Store(ea_b[k], npb[k]);
+    }
+    mem.StoreWord(sp + 76, groups - 1 - g);  // the guest's count decrement
+    for (int k = 0; k < 8; ++k) {
+      mem.Store(eq_a[k], nqa[k]);
+      mem.Store(eq_b[k], nqb[k]);
+    }
+  }
+}
 
-void MaybeReport() {
+struct Stats {
+  const char* name;
+  std::atomic<uint64_t> calls{0}, mismatch_calls{0}, logged{0};
+  std::atomic<int64_t> next_report_ns{0};
+};
+Stats g_stats_0900{"sub_82340900"}, g_stats_0db8{"sub_82340DB8"};
+
+void MaybeReport(Stats& s, int32_t mode) {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
-  int64_t next = g_next_report_ns.load(std::memory_order_relaxed);
+  int64_t next = s.next_report_ns.load(std::memory_order_relaxed);
   if (now < next) return;
-  if (!g_next_report_ns.compare_exchange_strong(next, now + 10'000'000'000LL)) return;
+  if (!s.next_report_ns.compare_exchange_strong(next, now + 10'000'000'000LL)) return;
   if (next == 0) return;  // the first call only starts the clock
-  REXLOG_INFO("[native vmx] sub_82340900 ({}): {} calls, {} with a difference",
-              REXCVAR_GET(tt_native_vmx) == 2 ? "verify" : "native", g_calls.load(), g_mismatch_calls.load());
+  REXLOG_INFO("[native vmx] {} ({}): {} calls, {} with a difference", s.name, mode == 2 ? "verify" : "native",
+              s.calls.load(), s.mismatch_calls.load());
 }
 
-void LogMismatch(PPCContext& ctx, const char* what, u32 address, const uint8_t* native, const uint8_t* guest,
-                 size_t size) {
-  if (g_logged.fetch_add(1, std::memory_order_relaxed) >= 16) return;
+void LogMismatch(Stats& s, PPCContext& ctx, const char* what, u32 address, const uint8_t* native,
+                 const uint8_t* guest, size_t size) {
+  if (s.logged.fetch_add(1, std::memory_order_relaxed) >= 16) return;
   char n[40] = {}, o[40] = {};
   for (size_t i = 0; i < size && i < 16; ++i) {
     std::snprintf(n + 2 * i, 3, "%02X", native[i]);
     std::snprintf(o + 2 * i, 3, "%02X", guest[i]);
   }
-  REXLOG_ERROR("[native vmx] DIFFERENCE sub_82340900 {} at {:08X}: native {} recompiled {} (r3 {} r4 {:08X} r5 {:08X} "
-               "f1 {} r1 {:08X})",
-               what, address, n, o, ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, ctx.r1.u32);
+  REXLOG_ERROR("[native vmx] DIFFERENCE {} {} at {:08X}: native {} recompiled {} (r3 {} r4 {:08X} r5 {:08X} r6 "
+               "{:08X} f1 {} r1 {:08X})",
+               s.name, what, address, n, o, ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.f1.f64, ctx.r1.u32);
+}
+
+// mode 1: the native pass; mode 2: the native pass on an overlay, then the original for real, then the comparison of
+// every 16-byte block the native pass wrote (particles and the guest stack) with what the original left there.
+template <typename Pass, typename Original>
+void RunNative(PPCContext& ctx, uint8_t* base, int32_t mode, Stats& s, Pass pass, Original original) {
+  s.calls.fetch_add(1, std::memory_order_relaxed);
+  if (mode == 1) {
+    DirectMemory mem{base};
+    pass(ctx, base, mem);
+    MaybeReport(s, mode);
+    return;
+  }
+  PPCContext copy = ctx;
+  const uint32_t fpscr = ctx.fpscr.csr;
+  OverlayMemory mem{base};
+  pass(copy, base, mem);
+  ctx.fpscr.restoreGuestBits(fpscr);
+  original(ctx, base);
+  bool same = true;
+  for (u32 a : mem.order) {
+    const uint8_t* native = mem.blocks[a].bytes;
+    const uint8_t* guest = (const uint8_t*)REX_RAW_ADDR(a);
+    if (std::memcmp(native, guest, 16) != 0) {
+      same = false;
+      LogMismatch(s, ctx, "block", a, native, guest, 16);
+    }
+  }
+  if (!same) s.mismatch_calls.fetch_add(1, std::memory_order_relaxed);
+  MaybeReport(s, mode);
 }
 
 }  // namespace
@@ -204,38 +373,16 @@ REX_HOOK_RAW(sub_82340900) {
     __imp__sub_82340900(ctx, base);
     return;
   }
-  g_calls.fetch_add(1, std::memory_order_relaxed);
-  if (mode == 1) {
-    DirectMemory mem{base};
-    ConstraintPass(ctx, base, mem);
-    MaybeReport();
+  RunNative(ctx, base, mode, g_stats_0900,
+            [](PPCContext& c, uint8_t* b, auto& m) { ConstraintPass(c, b, m); }, __imp__sub_82340900);
+}
+
+REX_HOOK_RAW(sub_82340DB8) {
+  static const int32_t mode = REXCVAR_GET(tt_native_vmx_82340db8);
+  if (mode == 0) {
+    __imp__sub_82340DB8(ctx, base);
     return;
   }
-  // Verify: the native pass on copies, then the guest's own for real, then compare.
-  PPCContext saved = ctx;
-  const uint32_t fpscr = ctx.fpscr.csr;
-  OverlayMemory mem{base};
-  ConstraintPass(saved, base, mem);
-  ctx.fpscr.restoreGuestBits(fpscr);
-  __imp__sub_82340900(ctx, base);
-  bool same = true;
-  for (u32 a : mem.order) {
-    const uint8_t* native = mem.blocks[a].bytes;
-    const uint8_t* guest = (const uint8_t*)REX_RAW_ADDR(a);
-    if (std::memcmp(native, guest, 16) != 0) {
-      same = false;
-      LogMismatch(ctx, "particle", a, native, guest, 16);
-    }
-  }
-  for (auto& [ea, value] : mem.words) {
-    const u32 guest = REX_LOAD_U32(ea);
-    if (guest != value) {
-      same = false;
-      uint8_t n[4], o[4];
-      for (int i = 0; i < 4; ++i) n[i] = uint8_t(value >> (24 - 8 * i)), o[i] = uint8_t(guest >> (24 - 8 * i));
-      LogMismatch(ctx, "stack word", ea, n, o, 4);
-    }
-  }
-  if (!same) g_mismatch_calls.fetch_add(1, std::memory_order_relaxed);
-  MaybeReport();
+  RunNative(ctx, base, mode, g_stats_0db8,
+            [](PPCContext& c, uint8_t* b, auto& m) { SqrtConstraintPass(c, b, m); }, __imp__sub_82340DB8);
 }
