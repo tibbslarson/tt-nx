@@ -49,6 +49,8 @@ set(TT_SOURCES
     src/tt_flush_flow_check.cpp
     # The PC side of tools/ro_constants.py (each folded read-only constant is compared with guest memory on the PC).
     src/tt_ro_check.cpp
+    # Native versions of the hottest VMX128 game functions (tt_native_vmx: off, native, verify).
+    src/tt_native_vmx.cpp
 )
 
 # Step 6's census build (diagnostic only): every function of Direct3D's block counts its calls and the counts go to
