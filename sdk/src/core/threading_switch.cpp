@@ -267,6 +267,16 @@ void RexSwitchSetCurrentThreadPriority(int priority) {
   (void)RexSwitchSetCurrentThreadPriorityOk(priority);
 }
 
+uint64_t RexSwitchCurrentThreadTicks(void) {
+  Thread* yo = threadGetSelf();
+  Handle h = (yo != nullptr) ? yo->handle : CUR_THREAD_HANDLE;
+  u64 ticks = 0;
+  if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, h, UINT64_MAX)) &&
+      (h == CUR_THREAD_HANDLE || R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, UINT64_MAX))))
+    return 0;
+  return ticks;
+}
+
 /*
  * Preferred core of the current thread.
  *

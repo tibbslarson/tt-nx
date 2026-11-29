@@ -149,6 +149,8 @@ uint32_t RexSwitchCurrentThreadId(void);
 
 /* Changes the priority of the current thread. */
 void RexSwitchSetCurrentThreadPriority(int priority);
+/* tt-nx (2026-11-29): the current thread's CPU time so far in system ticks (19.2 MHz), 0 if the kernel says no. */
+uint64_t RexSwitchCurrentThreadTicks(void);
 /* Same, but reports whether the kernel really accepted it. Use it when that must be checked. */
 bool RexSwitchSetCurrentThreadPriorityOk(int priority);
 

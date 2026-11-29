@@ -14,6 +14,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -81,6 +82,30 @@ std::atomic<uint32_t> g_pref_rule_count{0};
 std::atomic<uint32_t> g_pref_gen{0};
 thread_local uint32_t t_pref_applied = 0;
 thread_local uint32_t t_entry = 0, t_entry_ordinal = 0, t_thread_id = 0;
+
+// tt-nx (2026-11-29, RexAutoPlaceGuestThreads): each guest thread's CPU time, published by the thread itself at its
+// first wait after the reporter asked (one system call per thread per 10 s report), so the reporter needs no handles.
+struct CpuSlot {
+  std::atomic<uint32_t> tid{0}, gen{0};
+  std::atomic<uint64_t> ticks{0};
+  bool main = false;
+};
+constexpr uint32_t kCpuSlots = 64;
+CpuSlot g_cpu_slots[kCpuSlots];
+std::atomic<uint32_t> g_cpu_slot_next{0};
+std::atomic<uint32_t> g_cpu_gen{0};  // 0: nobody asked (no system calls at all)
+thread_local int32_t t_cpu_slot = -1;
+thread_local uint32_t t_cpu_gen = 0;
+// tt-nx (2026-11-29, worker wake boost): the threads RexAutoPlaceGuestThreads chose wait one priority step above the
+// other guest threads (0x3A), so their wake preempts a guest thread on their core instead of waiting for its time
+// slice; a delay (the guest's sleeps and spin back-offs) takes them back to 0x3B, so a spinning boosted thread never
+// shuts out the lower threads of its core for long.
+std::atomic<uint32_t> g_boost_gen{0};
+constexpr uint32_t kMaxBoosted = 4;
+std::atomic<uint32_t> g_boost_tids[kMaxBoosted] = {};
+thread_local uint32_t t_boost_gen = 0;
+thread_local bool t_boost_target = false, t_boosted = false;
+constexpr int kBoostPriority = REX_SWITCH_PRIO_GUEST - 1;
 }  // namespace
 #endif
 
@@ -89,11 +114,13 @@ namespace rex::system {
 // sa2-nx (2026-10-20): RexSetGuestThreadCoreLayout's layout applied by the calling thread to itself, once per layout
 // (a guest thread's own svcSetThreadCoreMask: it never waits for another thread). Called at every guest wait.
 static void ApplyGuestPreferredCore();  // tt-nx (2026-11-29), below
+static void GuestWaitSchedulingHooks(bool delay);  // tt-nx (2026-11-29), below
 
 void ApplyGuestCoreLayoutAtWait() {
 #if REX_PLATFORM_SWITCH
   const uint32_t gen = g_guest_layout_gen.load(std::memory_order_acquire);
   ApplyGuestPreferredCore();  // tt-nx (2026-11-29)
+  GuestWaitSchedulingHooks(false);
   if (gen == 0 || gen == t_layout_applied) return;
   t_layout_applied = gen;
   if (t_guest_kind == 1) {
@@ -103,6 +130,47 @@ void ApplyGuestCoreLayoutAtWait() {
     const uint32_t mask = g_guest_core_mask.load(std::memory_order_relaxed);
     if (mask) RexSwitchSetCurrentThreadMask(g_guest_core_preferred.load(std::memory_order_relaxed), mask);
   }
+#endif
+}
+
+// tt-nx (2026-11-29): the CPU time sample and the wake boost, at the calling guest thread's wait (delay: whether this
+// wait is a delay, which drops the boost).
+static void GuestWaitSchedulingHooks(bool delay) {
+#if REX_PLATFORM_SWITCH
+  if (t_guest_kind == 0) return;
+  const uint32_t gen = g_cpu_gen.load(std::memory_order_acquire);
+  if (gen != t_cpu_gen) {
+    t_cpu_gen = gen;
+    if (t_cpu_slot < 0) {
+      const uint32_t i = g_cpu_slot_next.fetch_add(1, std::memory_order_relaxed);
+      if (i < kCpuSlots) {
+        t_cpu_slot = int32_t(i);
+        g_cpu_slots[i].main = t_guest_kind == 1;
+        g_cpu_slots[i].tid.store(t_thread_id, std::memory_order_relaxed);
+      } else {
+        t_cpu_slot = int32_t(kCpuSlots);  // no slot left: never measured
+      }
+    }
+    if (t_cpu_slot < int32_t(kCpuSlots)) {
+      CpuSlot& s = g_cpu_slots[t_cpu_slot];
+      s.ticks.store(RexSwitchCurrentThreadTicks(), std::memory_order_relaxed);
+      s.gen.store(gen, std::memory_order_release);
+    }
+  }
+  const uint32_t bgen = g_boost_gen.load(std::memory_order_acquire);
+  if (bgen != t_boost_gen) {
+    t_boost_gen = bgen;
+    t_boost_target = false;
+    for (auto& tid : g_boost_tids)
+      if (t_thread_id && tid.load(std::memory_order_relaxed) == t_thread_id) t_boost_target = true;
+  }
+  const bool want = t_boost_target && !delay;
+  if (want != t_boosted) {
+    t_boosted = want;
+    RexSwitchSetCurrentThreadPriority(want ? kBoostPriority : REX_SWITCH_PRIO_GUEST);
+  }
+#else
+  (void)delay;
 #endif
 }
 
@@ -1155,6 +1223,7 @@ uint32_t XThread::SelfSuspend() {
 #endif
 
 X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable, uint64_t interval) {
+  GuestWaitSchedulingHooks(true);  // tt-nx (2026-11-29): a delay drops the wake boost
   ApplyGuestCoreLayoutAtWait();  // sa2-nx (2026-10-20)
   GuestWaitScope wait_scope(3);  // tt-nx (2026-11-26): the guest wait profile (guest_wait_profile.h)
   int64_t timeout_ticks = interval;
@@ -1667,5 +1736,67 @@ extern "C" uint32_t RexSetGuestThreadPreferredCores(const uint32_t* rules, uint3
   (void)rules;
   (void)count;
   return 0;
+#endif
+}
+
+// tt-nx (2026-11-29, tt_thread_cores_auto / tt_worker_wake_boost): called by the app every report (about 10 s).
+// Each call asks every guest thread for its CPU time; two samples give each thread's share of a core in the window.
+// Once two windows in a row have at least three guest threads besides the main thread above 20 % of a core (a match,
+// not a menu), the main thread keeps core 0, the busiest other thread gets core 2, the second core 0 and the third
+// core 1 (where the render thread is), as preferred cores only; with boost, those three also wait at 0x3A (see
+// g_boost_gen). Once per run, logged. Returns true once it has placed them (then it stops asking).
+extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
+#if REX_PLATFORM_SWITCH
+  static uint64_t last_ticks[kCpuSlots];
+  static uint32_t last_tid[kCpuSlots];
+  static uint32_t busy_windows = 0;
+  static bool done = false;
+  if (done) return true;
+  const uint32_t gen = g_cpu_gen.load(std::memory_order_relaxed);
+  struct Busy {
+    uint32_t tid;
+    double share;
+  };
+  std::vector<Busy> busy;
+  const uint32_t n = std::min(g_cpu_slot_next.load(std::memory_order_acquire), kCpuSlots);
+  for (uint32_t i = 0; i < n; ++i) {
+    CpuSlot& s = g_cpu_slots[i];
+    const uint32_t tid = s.tid.load(std::memory_order_relaxed);
+    const bool fresh = gen != 0 && s.gen.load(std::memory_order_acquire) == gen;
+    const uint64_t ticks = s.ticks.load(std::memory_order_relaxed);
+    if (fresh && last_tid[i] == tid && last_ticks[i] && ticks >= last_ticks[i] && seconds > 0 && !s.main)
+      busy.push_back({tid, double(ticks - last_ticks[i]) / (19200000.0 * seconds)});
+    if (fresh) {
+      last_ticks[i] = ticks;
+      last_tid[i] = tid;
+    }
+  }
+  std::sort(busy.begin(), busy.end(), [](const Busy& a, const Busy& b) { return a.share > b.share; });
+  const bool steady = busy.size() >= 3 && busy[2].share >= 0.20;
+  busy_windows = steady ? busy_windows + 1 : 0;
+  if (busy_windows >= 2) {
+    const uint32_t rules[] = {0u,          0u,          0u,   // the main thread: core 0
+                              0xFFFFFFFFu, busy[0].tid, 2u,   // the busiest other thread: core 2
+                              0xFFFFFFFFu, busy[1].tid, 0u,   // the second: core 0
+                              0xFFFFFFFFu, busy[2].tid, 1u};  // the third: core 1
+    RexSetGuestThreadPreferredCores(rules, 4);
+    if (boost) {
+      for (uint32_t i = 0; i < kMaxBoosted; ++i)
+        g_boost_tids[i].store(i < 3 ? busy[i].tid : 0u, std::memory_order_relaxed);
+      g_boost_gen.fetch_add(1, std::memory_order_acq_rel);
+    }
+    REXSYS_INFO("[threads] tt_thread_cores_auto: main on core 0, thread {:X} ({:.0f} %) on 2, {:X} ({:.0f} %) on 0, "
+                "{:X} ({:.0f} %) on 1 (preferred cores){}",
+                busy[0].tid, busy[0].share * 100, busy[1].tid, busy[1].share * 100, busy[2].tid, busy[2].share * 100,
+                boost ? "; those three wait at priority 0x3A (tt_worker_wake_boost)" : "");
+    done = true;
+    return true;
+  }
+  g_cpu_gen.store(gen + 1, std::memory_order_release);  // the next window's samples
+  return false;
+#else
+  (void)seconds;
+  (void)boost;
+  return false;
 #endif
 }

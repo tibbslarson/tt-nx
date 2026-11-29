@@ -38,6 +38,21 @@
 #include "renut_engine/perf/frame_stats.h"  // tt-nx: TakeWaits
 
 extern "C" void RexGuestWaitReport(double seconds, uint32_t frames);  // sdk/src/system/xobject.cpp (tt-nx)
+// tt-nx (2026-11-29): sdk/src/system/xthread.cpp.
+extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost);
+REXCVAR_DEFINE_BOOL(tt_thread_cores_auto, false, "TT/Renderer",
+                    "The Switch: once two 10 s reports in a row show at least three guest threads besides the main "
+                    "thread above 20 % of a core (a match), the busiest gets core 2, the second core 0 and the third "
+                    "core 1 (the render thread's), the main thread core 0, as preferred cores only (Horizon may still "
+                    "move them). Logged once ([threads] tt_thread_cores_auto). Measured by each thread's own CPU time. "
+                    "Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_worker_wake_boost, false, "TT/Renderer",
+                    "The Switch, with tt_thread_cores_auto: the three threads it places wait at priority 0x3A, one "
+                    "step above the other guest threads (still below the render thread and audio), so a signal wakes "
+                    "them at once instead of after another guest thread's time slice on their core; a guest delay "
+                    "(sleep, spin back-off) puts them back to 0x3B. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 #include "renut_engine/display_sync.h"  // sa2-nx (2026-10-20): banjo_display_sync
 #include "renut_engine/gpu/guest/guest_memory.h"
 
@@ -131,6 +146,11 @@ void NoteRelease(Clock::time_point arrived, Clock::time_point released, bool lat
                 "frame ({} waits, longest {:.2f} ms, any guest thread)",
                 w.swap_ms / double(s.frames), w.swap_n, w.fence_ms / double(s.frames), w.fence_n, w.fence_max_ms);
     RexGuestWaitReport(Ms(released - s.since) / 1000.0, uint32_t(s.frames));  // the SDK's guest wait profile
+    // tt-nx (2026-11-29): tt_thread_cores_auto, from each thread's CPU time over these 10 s.
+    static const bool auto_cores = REXCVAR_GET(tt_thread_cores_auto);
+    static const bool wake_boost = REXCVAR_GET(tt_worker_wake_boost);
+    static bool placed = false;
+    if (auto_cores && !placed) placed = RexAutoPlaceGuestThreads(Ms(released - s.since) / 1000.0, wake_boost);
   }
   // The game thread's other measure: what its draws keep of the device (backend/queued.cpp).
   if (const std::string deltas = ::renut::gpu::SnapshotDeltaReport(); !deltas.empty())
