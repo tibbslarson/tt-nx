@@ -40,18 +40,24 @@
 extern "C" void RexGuestWaitReport(double seconds, uint32_t frames);  // sdk/src/system/xobject.cpp (tt-nx)
 // tt-nx (2026-11-29): sdk/src/system/xthread.cpp.
 extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost);
-REXCVAR_DEFINE_BOOL(tt_thread_cores_auto, false, "TT/Renderer",
+// On by default on the Switch (run24, 2026-11-29: 44 -> 48 fps in a match with both); the PC is not affected.
+#if REX_PLATFORM_SWITCH
+constexpr bool kSchedDefault = true;
+#else
+constexpr bool kSchedDefault = false;
+#endif
+REXCVAR_DEFINE_BOOL(tt_thread_cores_auto, kSchedDefault, "TT/Renderer",
                     "The Switch: once two 10 s reports in a row show at least three guest threads besides the main "
                     "thread above 20 % of a core (a match), the busiest gets core 2, the second core 0 and the third "
                     "core 1 (the render thread's), the main thread core 0, as preferred cores only (Horizon may still "
                     "move them). Logged once ([threads] tt_thread_cores_auto). Measured by each thread's own CPU time. "
-                    "Read at start")
+                    "On by default on the Switch. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(tt_worker_wake_boost, false, "TT/Renderer",
+REXCVAR_DEFINE_BOOL(tt_worker_wake_boost, kSchedDefault, "TT/Renderer",
                     "The Switch, with tt_thread_cores_auto: the three threads it places wait at priority 0x3A, one "
                     "step above the other guest threads (still below the render thread and audio), so a signal wakes "
                     "them at once instead of after another guest thread's time slice on their core; a guest delay "
-                    "(sleep, spin back-off) puts them back to 0x3B. Read at start")
+                    "(sleep, spin back-off) puts them back to 0x3B. On by default on the Switch. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 #include "renut_engine/display_sync.h"  // sa2-nx (2026-10-20): banjo_display_sync
 #include "renut_engine/gpu/guest/guest_memory.h"
