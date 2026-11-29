@@ -61,6 +61,19 @@ REXCVAR_DEFINE_INT32(tt_native_vmx_82337d28, 0, "TT/CPU",
 namespace {
 
 // Guest memory as the native code sees it: direct, or (verify) a private overlay of the 16-byte blocks it writes.
+// The store cards (tools/store_cards.py, when the generated pch has them): a store marks its page, as the
+// recompiled code's own stores do, so Renut's cached vertex and index copies of these pages are hashed again.
+// tt-nx (2026-11-29): whether the generated code marks the store cards (tools/tt_post_codegen.py runs banjo-nx's
+// tools/store_cards.py last, which puts its card-marking store forms into the pch), read by Renut's renderer
+// (banjo_renut_store_cards). Without them, or with REX_STORE_CARDS_OFF, Renut hashes its copies after every kick.
+#if defined(REX_STORE_D_U32_C) && !defined(REX_STORE_CARDS_OFF)
+extern "C" const bool g_banjo_store_cards = true;
+#else
+extern "C" const bool g_banjo_store_cards = false;
+#endif
+#ifndef REX_CARD
+#define REX_CARD(ea) ((void)0)
+#endif
 struct DirectMemory {
   uint8_t* base;
   simde__m128 Load(u32 ea) const {
@@ -68,9 +81,16 @@ struct DirectMemory {
   }
   void Store(u32 ea, simde__m128 v) {
     simde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(ea & ~0xFu), REX_BSWAP128(simde_mm_castps_si128(v)));
+    REX_CARD(ea);
   }
-  void StoreWord(u32 ea, u32 value) { REX_STORE_U32(ea, value); }
-  void StoreHalf(u32 ea, uint16_t value) { REX_STORE_U16(ea, value); }
+  void StoreWord(u32 ea, u32 value) {
+    REX_STORE_U32(ea, value);
+    REX_CARD(ea);
+  }
+  void StoreHalf(u32 ea, uint16_t value) {
+    REX_STORE_U16(ea, value);
+    REX_CARD(ea);
+  }
 };
 
 struct OverlayMemory {

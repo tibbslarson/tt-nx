@@ -4,8 +4,8 @@
 
 #include <rex/cvar.h>
 
-// tt-nx's generated code marks no store cards (banjo-nx's tools/store_cards.py is not run): Renut hashes its copies.
-extern "C" const bool g_banjo_store_cards = false;
+// tt-nx (2026-11-29): g_banjo_store_cards (whether the generated code marks the store cards) is defined in
+// src/tt_native_vmx.cpp, which is compiled after the code generator (it reads the generated pch).
 
 // The store cards' host-side counters (banjo-nx's runtime, PC diagnostics): none.
 extern "C" uint64_t RexStoreCardsHostBytes(int) { return 0; }

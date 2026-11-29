@@ -70,7 +70,18 @@ def cpu_steps(gen):
     # Round 4: as in sa2-nx, the late rewrites are taken back out first on a tree processed before, so every analysis
     # reads the text it was written for (without this a second run changed 83 files: flush_mode_flow kept checks it
     # had proved on the first run, because it then read the inline copies of inline_leaves).
-    for step in (["inline_leaves.py", "--gen", str(gen), "--restore"],
+    # 2026-11-29: every file's content and time before the steps. The late rewrites come out first and go back in
+    # last, so a tree processed before ends with the same text but new file times, which made the build compile
+    # everything again (and broke the PC build's precompiled header when the build re-ran this step): a file whose
+    # text ends the same gets its old time back.
+    import hashlib
+    before = {}
+    for f in gen.iterdir():
+        if f.suffix in (".cpp", ".h") and f.is_file():
+            before[f] = (hashlib.sha1(f.read_bytes()).digest(), f.stat().st_mtime_ns)
+    # 2026-11-29: the store cards (the last step, below) come out first of all, as in sa2-nx.
+    for step in (["store_cards.py", "--gen", str(gen), "--hot", "-", "--restore"],
+                 ["inline_leaves.py", "--gen", str(gen), "--restore"],
                  ["vsel_neon.py", "--gen", str(gen), "--restore"]):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
         if result.returncode != 0:
@@ -99,11 +110,22 @@ def cpu_steps(gen):
                  ["single_floats.py", "--gen", str(gen)],
                  ["vec_unaligned_stores.py", "--gen", str(gen)],
                  ["vsel_neon.py", "--gen", str(gen)],
-                 # Last of all: inline copies of the tiny leaves each file calls in another.
-                 ["inline_leaves.py", "--gen", str(gen)]):
+                 # Then inline copies of the tiny leaves each file calls in another.
+                 ["inline_leaves.py", "--gen", str(gen)],
+                 # Last of all (2026-11-29, banjo-nx's CPU proposal 1 as sa2-nx has it): the store cards, after the
+                 # inline copies. Every guest store outside the stack marks its 4 KB page, so Renut proves its cached
+                 # vertex and index copies by the pages' cards (banjo_renut_store_cards) instead of hashing them all
+                 # after every kick. REX_STORE_CARDS_OFF compiles the marks out. TT has no localized copies (--hot -).
+                 ["store_cards.py", "--gen", str(gen), "--hot", "-"]):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / step[0]), *step[1:]], cwd=ROOT, env=env)
         if result.returncode != 0:
             sys.exit(f"tt_post_codegen: {step[0]} failed ({result.returncode})")
+    kept = 0
+    for f, (digest, mtime) in before.items():
+        if f.is_file() and f.stat().st_mtime_ns != mtime and hashlib.sha1(f.read_bytes()).digest() == digest:
+            os.utime(f, ns=(mtime, mtime))
+            kept += 1
+    print(f"tt_post_codegen: {kept} files with the same text as before keep their old times")
 
 
 def add_hooks(args):
