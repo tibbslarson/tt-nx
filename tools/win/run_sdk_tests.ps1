@@ -25,7 +25,8 @@ $tests = @(
     @{ name = 'neon_shuffles_test'; flags = @('-O2', '-std=c++23', '-march=x86-64-v2'); runs = @(, @()) },
     @{ name = 'fcti_copy_test'; flags = @('-O2', '-std=c++23', '-ffp-contract=off'); runs = @(, @()) },
     @{ name = 'float_loads_test'; flags = @('-O2', '-std=c++23', '-march=x86-64-v2'); runs = @(, @()) },
-    @{ name = 'cr_from_mask_test'; flags = @('-O2', '-std=c++23', '-march=x86-64-v2'); runs = @(, @()) }
+    @{ name = 'cr_from_mask_test'; flags = @('-O2', '-std=c++23', '-march=x86-64-v2'); runs = @(, @()) },
+    @{ name = 'radius_test4_test'; flags = @('-O2', '-std=c++23', '-march=x86-64-v2'); runs = @(, @()) }
 )
 $failed = 0
 foreach ($t in $tests) {

@@ -417,16 +417,47 @@ void WithinRadius(PPCContext& ctx, uint8_t* base, Memory& mem) {
   if (count > 0) {
     ctx.fpscr.enableFlushMode();
     const simde__m128 radius = simde_mm_load_ps(ctx.v1.f32), centre = simde_mm_load_ps(ctx.v2.f32);
+    // tt-nx (2026-11-30): four entries at once. The dot product is the generated code's simde_mm_dp_ps(d, d, 0xEF):
+    // the products of host lanes 1-3 (the guest's x, y, z after the byte swap; mask 0xE0), on AArch64 vmulq then
+    // vaddvq of (+0, p1, p2, p3), the pairwise (+0 + p1) + (p2 + p3) (x86's dpps adds in the same pairs). Here for four
+    // points in four lanes, in the same order and the same flush mode (sdk/tests/radius_test4_test.cpp: 4 million
+    // groups, 0 mismatches). "v1 > D in all four lanes" is D < min(v1) (a NaN in v1 makes every comparison false, so no
+    // entry passes then). The stores and the count go entry by entry, as the guest's.
+    const simde__m128 zero = simde_mm_setzero_ps();
+    alignas(16) float rl[4];
+    simde_mm_store_ps(rl, radius);
+    bool radius_nan = false;
+    float rmin = rl[0];
+    for (int l = 0; l < 4; ++l) {
+      radius_nan |= rl[l] != rl[l];
+      rmin = rl[l] < rmin ? rl[l] : rmin;
+    }
+    const simde__m128 rsplat = simde_mm_set1_ps(rmin);
+    const simde__m128 cx = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(centre), 0xFF));
+    const simde__m128 cy = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(centre), 0xAA));
+    const simde__m128 cz = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(centre), 0x55));
     int32_t k = 0;
     do {
-      for (int j = 0; j < 32; ++j) {
-        const u32 index = REX_LOAD_U32(r5 + u32(k + j) * 4u);
-        const simde__m128 d = simde_mm_sub_ps(mem.Load(r4 + (index << 4)), centre);
-        const simde__m128 dd = simde_mm_dp_ps(d, d, 0xEF);
-        mem.StoreWord(r6 + (c << 2), index);
-        PPCCRRegister cr{};
-        cr.setFromMask(simde_mm_cmpgt_ps(radius, dd), 0xF);
-        c += cr.lt;
+      for (int j = 0; j < 32; j += 4) {
+        u32 index[4];
+        simde__m128 pt[4];
+        for (int i = 0; i < 4; ++i) {
+          index[i] = REX_LOAD_U32(r5 + u32(k + j + i) * 4u);
+          pt[i] = mem.Load(r4 + (index[i] << 4));
+        }
+        // Points to lanes: x0 x1 x2 x3, y0 ..., z0 ... (bit moves only).
+        const simde__m128 t0 = simde_mm_unpacklo_ps(pt[0], pt[1]), t1 = simde_mm_unpacklo_ps(pt[2], pt[3]);
+        const simde__m128 t2 = simde_mm_unpackhi_ps(pt[0], pt[1]), t3 = simde_mm_unpackhi_ps(pt[2], pt[3]);
+        const simde__m128 dx = simde_mm_sub_ps(simde_mm_movehl_ps(t3, t2), cx);
+        const simde__m128 dy = simde_mm_sub_ps(simde_mm_movelh_ps(t2, t3), cy);
+        const simde__m128 dz = simde_mm_sub_ps(simde_mm_movehl_ps(t1, t0), cz);
+        const simde__m128 dd = simde_mm_add_ps(simde_mm_add_ps(zero, simde_mm_mul_ps(dz, dz)),
+                                               simde_mm_add_ps(simde_mm_mul_ps(dy, dy), simde_mm_mul_ps(dx, dx)));
+        const int pass = radius_nan ? 0 : simde_mm_movemask_ps(simde_mm_cmpgt_ps(rsplat, dd));
+        for (int i = 0; i < 4; ++i) {
+          mem.StoreWord(r6 + (c << 2), index[i]);
+          c += (pass >> i) & 1;
+        }
       }
       k += 32;
     } while (k < count);
