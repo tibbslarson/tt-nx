@@ -14,6 +14,7 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -305,6 +306,24 @@ REXCVAR_DEFINE_BOOL(tt_deko3d_barrier_reasons, false, "TT/Diagnostics",
                     "transitions to shader read, depth read, colour write, depth write, present, copies and resolves, "
                     "buffers, compute) and by the wait it emits; a [deko3d] barriers line every 10 s lists the most "
                     "frequent combinations per frame. Changes nothing drawn. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tt-nx (2026-11-29): GPU barrier cuts, off by default until a frame comparison proves them.
+REXCVAR_DEFINE_BOOL(tt_deko3d_resolve_fragments, false, "TT/Renderer",
+                    "deko3d renderer: a resolve's barriers (its source and destination going to the resolve layouts) "
+                    "wait for the fragments and drop the texture cache instead of waiting for the whole GPU: the "
+                    "resolves and blits are in the same command stream as the draws. About 14 full waits a frame in a "
+                    "match. Test with a frame comparison. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_ab_alternate, false, "TT/Diagnostics",
+                    "Tests: every other boot runs with tt_deko3d_resolve_fragments and tt_deko3d_skip_write_after_write "
+                    "off (the first boot off, the next on, and so on; <log folder>/ab_next.txt keeps the turn), so two "
+                    "launches compare them, e.g. with tt_capture_every's frame hashes. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_deko3d_skip_write_after_write, false, "TT/Renderer",
+                    "deko3d renderer: a barrier whose textures all go to a colour or depth target layout from a target "
+                    "layout or from none (never used since created), with no buffer, compute or copy part, is left out: "
+                    "it only orders writes to targets that nothing reads in between. Test with a frame comparison. "
+                    "Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_zcull, true, "Banjo/Enhancements",
                     "deko3d renderer (2026-10-18): hierarchical depth culling (Zcull) on the queue: tiles a draw cannot "
@@ -918,6 +937,32 @@ bool Deko3DZcullOn() { return REXCVAR_GET(banjo_deko3d_zcull); }
 bool Deko3DBarrierMergeOn() { return REXCVAR_GET(banjo_deko3d_barrier_merge); }
 bool Deko3DBarrierLeanOn() { return REXCVAR_GET(banjo_deko3d_barrier_lean); }
 bool Deko3DBarrierReasonsOn() { return REXCVAR_GET(tt_deko3d_barrier_reasons); }
+bool Deko3DResolveFragmentsOn() { return REXCVAR_GET(tt_deko3d_resolve_fragments); }
+bool Deko3DSkipWriteAfterWriteOn() { return REXCVAR_GET(tt_deko3d_skip_write_after_write); }
+// tt-nx (2026-11-29, tt_ab_alternate): -1 when off; else 0 (this boot without the cuts) or 1 (with them), from a file
+// in the log folder that each boot flips.
+int AbAlternateBoot() {
+  if (!REXCVAR_GET(tt_ab_alternate)) return -1;
+  static int state = [] {
+#if REX_PLATFORM_SWITCH
+    const char *path = "/switch/tt-nx/logs/ab_next.txt";
+#else
+    const char *path = "ab_next.txt";
+#endif
+    int next = 0;
+    if (FILE *f = std::fopen(path, "rb")) {
+      const int c = std::fgetc(f);
+      next = c == '1' ? 1 : 0;
+      std::fclose(f);
+    }
+    if (FILE *f = std::fopen(path, "wb")) {
+      std::fputc(next ? '0' : '1', f);
+      std::fclose(f);
+    }
+    return next;
+  }();
+  return state;
+}
 bool Deko3DVsOutputsOn() { return REXCVAR_GET(banjo_deko3d_vs_outputs); }
 bool Deko3DUamPrmtOn() { return REXCVAR_GET(banjo_deko3d_uam_prmt); }
 bool EarlyHoistOn() { return REXCVAR_GET(banjo_deko3d_early_hoist); }

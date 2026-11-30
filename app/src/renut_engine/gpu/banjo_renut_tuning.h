@@ -222,6 +222,9 @@ bool Deko3DZcullOn();
 // banjo_deko3d_barrier_merge / _lean (2026-10-19, GPU): fewer pipeline drains and texture cache invalidations.
 bool Deko3DBarrierMergeOn();
 bool Deko3DBarrierReasonsOn();  // tt-nx (2026-11-29): tt_deko3d_barrier_reasons
+bool Deko3DResolveFragmentsOn();    // tt-nx (2026-11-29): tt_deko3d_resolve_fragments
+bool Deko3DSkipWriteAfterWriteOn();  // tt-nx (2026-11-29): tt_deko3d_skip_write_after_write
+int AbAlternateBoot();               // tt-nx (2026-11-29): tt_ab_alternate (-1 off, 0 this boot without, 1 with)
 bool Deko3DBarrierLeanOn();
 // banjo_deko3d_alpha_spec (2026-10-18): the alpha test's function in the pipeline key (constant 903).
 inline bool AlphaSpecOn() { return Latch().alpha_spec; }

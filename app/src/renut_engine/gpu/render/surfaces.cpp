@@ -57,6 +57,11 @@ REXCVAR_DEFINE_INT32(tt_renut_msaa, 0, "TT/Renderer",
 // multisampled targets, the ones made while the game tiles (g_tiling_width / g_tiling_height: SetTilingExtentLocked).
 // Other multisampled surfaces (Direct3D's fast Clear aliases) keep their samples. Resolves of a single-sample
 // target copy instead of averaging; alpha to coverage becomes an alpha test (banjo_renut_alpha_to_mask_test).
+REXCVAR_DEFINE_BOOL(tt_renut_msaa_small_cap, false, "TT/Renderer",
+                    "Renut's renderer: the game's small multisampled targets (at most 640x360, not the tiled scene "
+                    "targets tt_renut_msaa_cap takes: the effect buffers, 320x180 at 4x in Table Tennis) with one "
+                    "sample, so they need no resolve. Changes the effects' edges slightly. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(tt_renut_msaa_cap, 0, "TT/Renderer",
                      "Renut's renderer: the most samples the game's own multisampled scene targets get: 0 = the "
                      "game's own (4x, default), 2 = 2x, 1 = off (single-sample). Fewer samples cost less GPU time "
@@ -232,6 +237,18 @@ bool BuildTarget(HostSurface &surface, const d3d::SurfaceDesc &desc, uint32_t mi
     if (cap && logged++ < 4)
       RGPU_INFO("Scene target {:08X}: {}x{}, {} samples (tt_renut_msaa_cap {})", surface.guest_va, surface.width,
                 surface.height, u32(surface.samples), cap);
+  }
+  // tt-nx (2026-11-29, tt_renut_msaa_small_cap): the small multisampled targets with one sample.
+  if (surface.samples != plume::RenderSampleCount::COUNT_1 && !(g_tiling_width && g_tiling_height) &&
+      surface.width <= 640 && surface.height <= 360) {
+    static const bool small_cap = REXCVAR_GET(tt_renut_msaa_small_cap);
+    if (small_cap) {
+      static uint32_t logged = 0;
+      if (logged++ < 8)
+        RGPU_INFO("Small target {:08X}: {}x{}, {} samples -> 1 (tt_renut_msaa_small_cap)", surface.guest_va,
+                  surface.width, surface.height, u32(surface.samples));
+      surface.samples = plume::RenderSampleCount::COUNT_1;
+    }
   }
   if (surface.samples == plume::RenderSampleCount::COUNT_1) {
     // sa2-nx (2026-10-20, tt_renut_msaa): the game's single-sample targets multisampled on the host.

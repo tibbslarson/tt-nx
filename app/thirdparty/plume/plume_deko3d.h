@@ -58,6 +58,9 @@ namespace plume {
         // tt-nx (2026-11-29, Deko3DOptions::barrierReasons, diagnostics): the barriers emitted, by the set of reasons
         // merged into them (Deko3DBarrierReason bits) and by the wait they emitted (0 primitives, 1 fragments, 2 full).
         std::atomic<uint64_t> barrierReasons[3][1u << 11] = {};
+        // tt-nx (2026-11-29): barriers left out (skipWriteAfterWrite) and resolves given a fragments wait
+        // (resolveFragments).
+        std::atomic<uint64_t> barriersSkippedWaw{0}, barriersResolveFragments{0};
     };
     // tt-nx (2026-11-29): why a barrier was recorded (a bit each, merged like the barrier itself).
     enum Deko3DBarrierReason : uint32_t {
@@ -119,6 +122,8 @@ namespace plume {
         RenderTextureDesc desc;
         DkImageLayout layout{};
         DkImage image{};
+        // tt-nx (2026-11-29, Deko3DOptions::skipWriteAfterWrite): the layout of this texture's last barrier.
+        RenderTextureLayout lastLayout = RenderTextureLayout::UNKNOWN;
         DkImageFormat format = DkImageFormat_None;
         DkImageType type = DkImageType_2D;
         Deko3DImageAlloc alloc;
@@ -704,6 +709,14 @@ namespace plume {
         bool leanBarriers = false;
         // tt-nx (2026-11-29, diagnostics): count every emitted barrier by its reasons (Deko3DStats::barrierReasons).
         bool barrierReasons = false;
+        // tt-nx (2026-11-29, tt_deko3d_resolve_fragments): a resolve's transitions (RESOLVE_SOURCE / RESOLVE_DEST, the
+        // COPY stage, no copy layout) wait for the fragments and drop the texture cache instead of a full wait: the
+        // resolve and the blit are recorded in the same command stream as the draws around them.
+        bool resolveFragments = false;
+        // tt-nx (2026-11-29, tt_deko3d_skip_write_after_write): a barrier whose textures all go to a written layout
+        // (colour or depth target) from a written one or from none (never used since created), with no buffer, compute
+        // or copy part, is not emitted: it would only order writes to different targets, which nothing reads between.
+        bool skipWriteAfterWrite = false;
     };
     void Deko3DSetOptions(const Deko3DOptions &options);
     // banjo-nx (2026-10-19, render-thread proposal 13): read inline (barriers() reads it per call).

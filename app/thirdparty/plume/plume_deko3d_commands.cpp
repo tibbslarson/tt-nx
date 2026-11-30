@@ -206,6 +206,38 @@ namespace plume {
             if (stages & RenderBarrierStage::COMPUTE) reasons |= kBarrierCompute;
             if (!reasons) reasons = kBarrierEmpty;
         }
+        // tt-nx (2026-11-29, Deko3DOptions::skipWriteAfterWrite / resolveFragments): from the textures' last layouts.
+        const Deko3DOptions &opt = Deko3DGetOptions();
+        bool writeAfterWrite = opt.skipWriteAfterWrite && textureBarriersCount && !bufferBarriersCount &&
+                               !(stages & (RenderBarrierStage::COMPUTE | RenderBarrierStage::COPY));
+        bool resolveOnly = opt.resolveFragments && textureBarriersCount && !bufferBarriersCount &&
+                           !(stages & RenderBarrierStage::COMPUTE);
+        for (uint32_t i = 0; i < textureBarriersCount; i++) {
+            const RenderTextureLayout to = textureBarriers[i].layout;
+            Deko3DTexture *tex = static_cast<Deko3DTexture *>(textureBarriers[i].texture);
+            const RenderTextureLayout from = tex ? tex->lastLayout : RenderTextureLayout::UNKNOWN;
+            const auto written = [](RenderTextureLayout l) {
+                return l == RenderTextureLayout::COLOR_WRITE || l == RenderTextureLayout::DEPTH_WRITE;
+            };
+            if (!written(to) || !(from == RenderTextureLayout::UNKNOWN || written(from)))
+                writeAfterWrite = false;
+            if (to != RenderTextureLayout::RESOLVE_SOURCE && to != RenderTextureLayout::RESOLVE_DEST)
+                resolveOnly = false;
+            if (tex)
+                tex->lastLayout = to;
+        }
+        if (writeAfterWrite) {
+            GetDeko3DStats().barriersSkippedWaw.store(GetDeko3DStats().barriersSkippedWaw.load(std::memory_order_relaxed) + 1,
+                                                      std::memory_order_relaxed);
+            return;
+        }
+        if (resolveOnly) {
+            GetDeko3DStats().barriersResolveFragments.store(
+                GetDeko3DStats().barriersResolveFragments.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+            copy = false;
+            invalidate |= DkInvalidateFlags_Image;
+            mode = std::max(mode, DkBarrier_Fragments);
+        }
         for (uint32_t i = 0; i < textureBarriersCount; i++) {
             switch (textureBarriers[i].layout) {
             case RenderTextureLayout::SHADER_READ:
@@ -216,9 +248,12 @@ namespace plume {
                 break;
             case RenderTextureLayout::COPY_SOURCE:
             case RenderTextureLayout::COPY_DEST:
+                copy = true;
+                break;
             case RenderTextureLayout::RESOLVE_SOURCE:
             case RenderTextureLayout::RESOLVE_DEST:
-                copy = true;
+                if (!resolveOnly)
+                    copy = true;
                 break;
             case RenderTextureLayout::PRESENT:
             case RenderTextureLayout::COLOR_WRITE:
@@ -240,7 +275,7 @@ namespace plume {
         }
         if (stages & RenderBarrierStage::COMPUTE)
             mode = std::max(mode, DkBarrier_Primitives);
-        if (copy)
+        if (copy && !resolveOnly)
             mode = DkBarrier_Full;
         if (mode == DkBarrier_None && textureBarriersCount == 0 && bufferBarriersCount == 0)
             mode = DkBarrier_Primitives;

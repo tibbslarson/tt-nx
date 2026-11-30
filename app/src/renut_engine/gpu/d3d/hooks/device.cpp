@@ -22,8 +22,10 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -35,6 +37,7 @@
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx: CountFenceQuery
 #include "renut_engine/gpu/banjo_renut_checks.h"  // banjo-nx (package 27c): QueueKickFlush
 #include "renut_engine/gpu/banjo_renut_select.h"
+#include "renut_engine/gpu/banjo_renut_capture.h"  // tt-nx (2026-11-29): tt_capture_every
 #include "renut_engine/gpu/tt_renut_pacing.h"  // sa2-nx
 
 #include <rex/cvar.h>
@@ -965,7 +968,66 @@ uint64_t SwapBegin(u32 device_va) {
 
 // The frame to the render thread, which presents it; the game thread goes on with the next one, waiting only when it
 // is more than render_thread::kMaxFramesAhead ahead. The front buffer is the texture the game resolved the frame into.
+// tt-nx (2026-11-29, tt_capture_every): frame hashes (and optionally the raw frames) for A/B image comparisons. Every
+// Nth game frame from tt_capture_first on, tt_capture_count times, the presented picture is read back (lockstep: the
+// frame's own Present; the game thread waits for it, so those frames are slow) and its FNV-1a 64 hash is logged
+// ([capture] frame N: WxH hash H); with tt_capture_raw the RGBX pixels go to <log folder>/captures/fN.rgba too. Two runs
+// of the same deterministic scene (a menu that stands still) with a setting off and on match where their hashes match.
+REXCVAR_DEFINE_INT32(tt_capture_every, 0, "TT/Diagnostics",
+                     "Tests: log a hash of every Nth presented frame from tt_capture_first on (tt_capture_count times); 0 "
+                     "= off. Each capture waits for its frame's Present (slow frames). Read at start")
+    .range(0, 100000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_capture_first, 600, "TT/Diagnostics", "Tests (tt_capture_every): the first game frame captured")
+    .range(0, 100000000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(tt_capture_count, 40, "TT/Diagnostics", "Tests (tt_capture_every): how many frames are captured")
+    .range(1, 100000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_capture_raw, false, "TT/Diagnostics",
+                    "Tests (tt_capture_every): also write each captured frame's pixels (RGBX, 3.5 MB at 1280x720) to "
+                    "<log folder>/captures/f<frame>.rgba")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+namespace {
+void WriteCapture(uint64_t frame, const rex::ui::RawImage &img) {
+  uint64_t h = 1469598103934665603ull;
+  for (uint32_t y = 0; y < img.height; ++y) {
+    const uint8_t *row = img.data.data() + size_t(y) * img.stride;
+    for (uint32_t x = 0; x < img.width * 4; ++x) {
+      if ((x & 3) == 3) continue;  // X8: not part of the picture
+      h = (h ^ row[x]) * 1099511628211ull;
+    }
+  }
+  RGPU_INFO("[capture] frame {}: {}x{} hash {:016X}", frame, img.width, img.height, h);
+  if (!REXCVAR_GET(tt_capture_raw)) return;
+#if REX_PLATFORM_SWITCH
+  const char *dir = "/switch/tt-nx/logs/captures";
+#else
+  const char *dir = "captures";
+#endif
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  const std::string path = fmt::format("{}/f{}.rgba", dir, frame);
+  if (FILE *f = std::fopen(path.c_str(), "wb")) {
+    const uint32_t header[4] = {0x57415254u /* "TRAW" */, img.width, img.height, uint32_t(img.stride)};
+    std::fwrite(header, sizeof(header), 1, f);
+    std::fwrite(img.data.data(), 1, img.data.size(), f);
+    std::fclose(f);
+  }
+}
+}  // namespace
+
 void SwapQueueFrame(u32 front_buffer, uint64_t swap_ordinal) {
+  static const int32_t every = REXCVAR_GET(tt_capture_every);
+  uint64_t capture_ticket = 0;
+  const uint64_t frame = g_tt_game_frames.load(std::memory_order_relaxed);
+  if (every > 0) {
+    static const uint64_t first = uint64_t(REXCVAR_GET(tt_capture_first));
+    static const uint64_t count = uint64_t(REXCVAR_GET(tt_capture_count));
+    if (frame >= first && (frame - first) % uint64_t(every) == 0 && (frame - first) / uint64_t(every) < count)
+      capture_ticket = ::renut::gpu::RequestFrameCapture();
+  }
   render_thread::QueueFrame([front_buffer, swap_ordinal] {
     PresentImage image;
     {
@@ -987,6 +1049,13 @@ void SwapQueueFrame(u32 front_buffer, uint64_t swap_ordinal) {
     rex::latency::NotePresented(swap_ordinal);  // banjo-nx (2026-10-19, input latency)
     banjo::display_sync::NotePresented(swap_ordinal);  // banjo-nx (2026-10-19, latency batch 3)
   });
+  if (capture_ticket) {  // tt-nx (2026-11-29, tt_capture_every)
+    rex::ui::RawImage img;
+    if (::renut::gpu::WaitFrameCapture(capture_ticket, img, 2000))
+      WriteCapture(frame, img);
+    else
+      RGPU_INFO("[capture] frame {}: no image", frame);
+  }
   RunReadyCallbacks();
 }
 

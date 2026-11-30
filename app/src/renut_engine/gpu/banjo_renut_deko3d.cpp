@@ -327,6 +327,19 @@ void InstallShaderCache() {
   options.mergeBarriers = Deko3DBarrierMergeOn();  // banjo-nx (2026-10-19, GPU)
   options.leanBarriers = Deko3DBarrierLeanOn();
   options.barrierReasons = Deko3DBarrierReasonsOn();  // tt-nx (2026-11-29, diagnostics)
+  options.resolveFragments = Deko3DResolveFragmentsOn();  // tt-nx (2026-11-29)
+  options.skipWriteAfterWrite = Deko3DSkipWriteAfterWriteOn();
+  // tt-nx (2026-11-29, tt_ab_alternate): every other boot runs with the two barrier cuts off, so two launches with the
+  // same card compare them (with tt_capture_every's frame hashes).
+  if (const int ab = AbAlternateBoot(); ab >= 0) {
+    if (ab == 0) {
+      options.resolveFragments = false;
+      options.skipWriteAfterWrite = false;
+    }
+    REXLOG_INFO("[capture] tt_ab_alternate: this boot runs with tt_deko3d_resolve_fragments {} and "
+                "tt_deko3d_skip_write_after_write {} (the next boot the other way)",
+                options.resolveFragments, options.skipWriteAfterWrite);
+  }
   // The uam thread on the background compile core, below the game's threads (2026-10-18).
   options.compileCore = Deko3DCompileCore();
   options.compilePriority = Deko3DCompilePriority();
@@ -411,7 +424,15 @@ std::string BarrierReasonReport(uint64_t frames) {
   static const char *kNames[] = {"shader read", "depth read", "general", "colour write", "depth write", "present",
                                  "copy/resolve", "buffer", "compute", "plain", "other"};
   static const char *kWaits[] = {"primitives", "fragments", "full"};
-  std::string out = fmt::format("barriers: {:.1f} a frame;", double(total) / double(frames));
+  static uint64_t last_waw = 0, last_resolve = 0;
+  const uint64_t waw = st.barriersSkippedWaw.load(std::memory_order_relaxed);
+  const uint64_t res = st.barriersResolveFragments.load(std::memory_order_relaxed);
+  std::string out = fmt::format("barriers: {:.1f} a frame ({:.1f} left out as write after write, {:.1f} resolves given a "
+                                "fragments wait);",
+                                double(total) / double(frames), double(waw - last_waw) / double(frames),
+                                double(res - last_resolve) / double(frames));
+  last_waw = waw;
+  last_resolve = res;
   for (size_t i = 0; i < rows.size() && i < 8; ++i) {
     std::string why;
     for (int b = 0; b < 11; ++b)
