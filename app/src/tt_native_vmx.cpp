@@ -35,9 +35,16 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
-REXCVAR_DEFINE_INT32(tt_native_vmx, 0, "TT/CPU",
-                     "Native versions of the hottest VMX128 game functions: 0 = the recompiled ones (default), 1 = the "
-                     "native ones, 2 = verify (both run, the recompiled one's results are kept and compared). Read at "
+// tt-nx (2026-11-30): on by default on the Switch (each verified on the console: sub_82340900 110,766 checks, sub_82340DB8
+// 4,773, sub_82337D28 94,277, all with 0 differences); the PC default stays 0 (recompiled).
+#if REX_PLATFORM_SWITCH
+constexpr int32_t kNativeDefault = 1;
+#else
+constexpr int32_t kNativeDefault = 0;
+#endif
+REXCVAR_DEFINE_INT32(tt_native_vmx, kNativeDefault, "TT/CPU",
+                     "Native versions of the hottest VMX128 game functions: 0 = the recompiled ones (the PC's default), 1 = "
+                     "the native ones (the Switch's default), 2 = verify (both run, the recompiled one's results are kept and compared). Read at "
                      "start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -47,9 +54,9 @@ REXCVAR_DEFINE_INT32(tt_native_vmx_verify_every, 16, "TT/CPU",
                      "check every call (slow: the game runs at a few fps). Read at start")
     .range(1, 1 << 20)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, 0, "TT/CPU",
-                     "Native sub_82340DB8 (the cloth constraints with square roots): 0 = the recompiled one (default), "
-                     "1 = native, 2 = verify. Read at start")
+REXCVAR_DEFINE_INT32(tt_native_vmx_82340db8, kNativeDefault, "TT/CPU",
+                     "Native sub_82340DB8 (the cloth constraints with square roots): 0 = the recompiled one (the PC's "
+                     "default), 1 = native (the Switch's default), 2 = verify. Read at start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(tt_native_vmx_82339240, 0, "TT/CPU",
@@ -58,9 +65,9 @@ REXCVAR_DEFINE_INT32(tt_native_vmx_82339240, 0, "TT/CPU",
                      "in locals): 0 = the recompiled one (default), 1 = localized, 2 = verify. Read at start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(tt_native_vmx_82337d28, 0, "TT/CPU",
+REXCVAR_DEFINE_INT32(tt_native_vmx_82337d28, kNativeDefault, "TT/CPU",
                      "Native sub_82337D28 (the points within a radius of a centre, by an index list): 0 = the "
-                     "recompiled one (default), 1 = native, 2 = verify. Read at start")
+                     "recompiled one (the PC's default), 1 = native (the Switch's default), 2 = verify. Read at start")
     .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
@@ -241,28 +248,38 @@ void ConstraintPass(PPCContext& ctx, uint8_t* base, Memory& mem) {
     // The generated code spills r23 (the first record's a index * 16, before r4 is added) to the guest stack.
     mem.StoreWord(r1 - 368, u32(REX_LOAD_U16(rec)) << 4);
     ctx.fpscr.enableFlushMode();  // as the generated code, before the group's vector arithmetic
-    simde__m128 d[8], sel[8], bv[8], e[8], s[8], w2x[8];
-    for (int k = 0; k < 8; ++k) {
-      const simde__m128 w1 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(recv[k]), 0xAA));
-      const simde__m128 w2 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(recv[k]), 0x55));
-      const simde__m128 w3 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(recv[k]), 0x00));
-      d[k] = simde_mm_sub_ps(pa[k], pb[k]);
-      const simde__m128 dd = simde_mm_dp_ps(d[k], d[k], 0xEF);
-      const simde__m128 mask = simde_mm_cmpgt_ps(w1, dd);
-      sel[k] = simde_mm_castsi128_ps(REX_VSEL(simde_mm_castps_si128(mask), simde_mm_castps_si128(c0),
-                                              simde_mm_castps_si128(w3)));
-      bv[k] = simde_mm_sub_ps(c12, simde_mm_mul_ps(simde_mm_mul_ps(w2, v13), sel[k]));
-      e[k] = simde_mm_mul_ps(simde_mm_mul_ps(simde_mm_sub_ps(c0, w2), v13), sel[k]);
-      s[k] = simde_mm_add_ps(w1, dd);
-      w2x[k] = simde_mm_add_ps(w1, w1);
-    }
+    simde__m128 d[8], bv[8], e[8];
     simde__m128 npa[8], npb[8];
     for (int q = 0; q < 8; q += 4) {
-      // Lane j of the packed vectors is constraint q + j (all four lanes of s[] and w2x[] are equal).
-      const simde__m128 sp = simde_mm_movelh_ps(simde_mm_unpacklo_ps(s[q], s[q + 1]),
-                                                simde_mm_unpacklo_ps(s[q + 2], s[q + 3]));
-      const simde__m128 wp = simde_mm_movelh_ps(simde_mm_unpacklo_ps(w2x[q], w2x[q + 1]),
-                                                simde_mm_unpacklo_ps(w2x[q + 2], w2x[q + 3]));
+      // tt-nx (2026-11-30): four constraints' D at once. D is the generated code's simde_mm_dp_ps(d, d, 0xEF): the
+      // products of host lanes 1-3, (+0 + p1) + (p2 + p3) (vaddvq's and dpps's pairs; sdk/tests/cloth_pack_test.cpp).
+      // W1 and D are the same in all four lanes of a constraint, so W1 > D, W1 + D and W1 + W1 are computed once per
+      // constraint, packed: lane j is constraint q + j.
+      for (int j = 0; j < 4; ++j) d[q + j] = simde_mm_sub_ps(pa[q + j], pb[q + j]);
+      const simde__m128 t0 = simde_mm_unpacklo_ps(d[q], d[q + 1]), t1 = simde_mm_unpacklo_ps(d[q + 2], d[q + 3]);
+      const simde__m128 t2 = simde_mm_unpackhi_ps(d[q], d[q + 1]), t3 = simde_mm_unpackhi_ps(d[q + 2], d[q + 3]);
+      const simde__m128 l1 = simde_mm_movehl_ps(t1, t0), l2 = simde_mm_movelh_ps(t2, t3);
+      const simde__m128 l3 = simde_mm_movehl_ps(t3, t2);
+      const simde__m128 ddp = simde_mm_add_ps(simde_mm_add_ps(simde_mm_setzero_ps(), simde_mm_mul_ps(l1, l1)),
+                                              simde_mm_add_ps(simde_mm_mul_ps(l2, l2), simde_mm_mul_ps(l3, l3)));
+      // W1 is lane 2 of each record.
+      const simde__m128 w1p = simde_mm_movelh_ps(simde_mm_unpackhi_ps(recv[q], recv[q + 1]),
+                                                 simde_mm_unpackhi_ps(recv[q + 2], recv[q + 3]));
+      const simde__m128 maskp = simde_mm_cmpgt_ps(w1p, ddp);
+      const simde__m128 sp = simde_mm_add_ps(w1p, ddp);
+      const simde__m128 wp = simde_mm_add_ps(w1p, w1p);
+      const simde__m128i mp = simde_mm_castps_si128(maskp);
+      const simde__m128i masks[4] = {simde_mm_shuffle_epi32(mp, 0x00), simde_mm_shuffle_epi32(mp, 0x55),
+                                     simde_mm_shuffle_epi32(mp, 0xAA), simde_mm_shuffle_epi32(mp, 0xFF)};
+      for (int j = 0; j < 4; ++j) {
+        const int k = q + j;
+        const simde__m128 w2 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(recv[k]), 0x55));
+        const simde__m128 w3 = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(recv[k]), 0x00));
+        const simde__m128 sel = simde_mm_castsi128_ps(REX_VSEL(masks[j], simde_mm_castps_si128(c0),
+                                                               simde_mm_castps_si128(w3)));
+        bv[k] = simde_mm_sub_ps(c12, simde_mm_mul_ps(simde_mm_mul_ps(w2, v13), sel));
+        e[k] = simde_mm_mul_ps(simde_mm_mul_ps(simde_mm_sub_ps(c0, w2), v13), sel);
+      }
       const simde__m128 fp = simde_mm_mul_ps(simde_mm_div_ps(one, sp), wp);
       const simde__m128 f[4] = {simde_mm_shuffle_ps(fp, fp, 0x00), simde_mm_shuffle_ps(fp, fp, 0x55),
                                 simde_mm_shuffle_ps(fp, fp, 0xAA), simde_mm_shuffle_ps(fp, fp, 0xFF)};

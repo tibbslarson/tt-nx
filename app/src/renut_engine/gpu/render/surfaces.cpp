@@ -57,13 +57,10 @@ REXCVAR_DEFINE_INT32(tt_renut_msaa, 0, "TT/Renderer",
 // multisampled targets, the ones made while the game tiles (g_tiling_width / g_tiling_height: SetTilingExtentLocked).
 // Other multisampled surfaces (Direct3D's fast Clear aliases) keep their samples. Resolves of a single-sample
 // target copy instead of averaging; alpha to coverage becomes an alpha test (banjo_renut_alpha_to_mask_test).
-// On by default on the Switch (run28, 2026-11-29: no visible change; with tt_deko3d_resolve_fragments, GPU 17.0 ->
-// 16.4 ms a frame in a match).
-#if REX_PLATFORM_SWITCH
-constexpr bool k_tt_renut_msaa_small_cap_default = true;
-#else
+// Off again by default (2026-11-30): with it on (run29-31) the owner saw a darker picture. One of the 320x180 targets'
+// shaders takes the log of five taps of the frame, the look of an exposure / tone measurement, which the one-sample
+// targets change.
 constexpr bool k_tt_renut_msaa_small_cap_default = false;
-#endif
 REXCVAR_DEFINE_BOOL(tt_renut_msaa_small_cap, k_tt_renut_msaa_small_cap_default, "TT/Renderer",
                     "Renut's renderer: the game's small multisampled targets (at most 640x360, not the tiled scene "
                     "targets tt_renut_msaa_cap takes: the effect buffers, 320x180 at 4x in Table Tennis) with one "

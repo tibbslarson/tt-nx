@@ -53,6 +53,14 @@ REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
 REXCVAR_DEFINE_BOOL(ignore_thread_affinities, true, "Kernel",
                     "Ignores game-specified thread affinities");
 
+// tt-nx (2026-11-30): a test of whether the audio threads (priority 0x2B, above the guest threads) delay the busiest
+// guest worker, which tt_thread_cores_auto places on core 2.
+REXCVAR_DEFINE_INT32(tt_audio_core, -1, "Kernel",
+                     "The Switch: the preferred core of the Audio Worker and XMA Decoder threads (Horizon may still "
+                     "move them; their mask is not changed); -1 = the process's default, as before. Read at start")
+    .range(-1, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 #if REX_PLATFORM_SWITCH
 namespace {
 // sa2-nx (2026-10-20, RexSetGuestThreadCoreLayout): the guest threads' cores besides the main thread's (0: the
@@ -636,6 +644,17 @@ X_STATUS XThread::Create() {
     rex::initialize_seh_thread();
 #if REX_PLATFORM_SWITCH
     RexSwitchSetCurrentThreadPriority(SwitchPriorityFor(guest_thread_, thread_name_));
+    // tt-nx (2026-11-30, tt_audio_core): the audio threads' preferred core (never their mask).
+    if (!guest_thread_ &&
+        (std::string_view(thread_name_).starts_with("Audio Worker") ||
+         std::string_view(thread_name_).starts_with("XMA Decoder"))) {
+      static const int32_t audio_core = REXCVAR_GET(tt_audio_core);
+      if (audio_core >= 0) {
+        const bool ok = RexSwitchSetCurrentThreadCore(audio_core);
+        REXSYS_INFO("[threads] {}: preferred core {} ({}, tt_audio_core)", thread_name_, audio_core,
+                    ok ? "set" : "refused");
+      }
+    }
     // sa2-nx (2026-10-20): known to the pthread layer by its kernel handle, so another thread can set its cores
     // (RexSetGuestThreadCoreLayout: the registry was empty, and setting another thread's mask failed quietly).
     RexSwitchRegisterCurrentThread();
