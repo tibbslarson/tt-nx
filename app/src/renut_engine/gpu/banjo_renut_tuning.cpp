@@ -308,7 +308,13 @@ REXCVAR_DEFINE_BOOL(tt_deko3d_barrier_reasons, false, "TT/Diagnostics",
                     "frequent combinations per frame. Changes nothing drawn. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // tt-nx (2026-11-29): GPU barrier cuts, off by default until a frame comparison proves them.
-REXCVAR_DEFINE_BOOL(tt_deko3d_resolve_fragments, false, "TT/Renderer",
+// On by default on the Switch (2026-11-29: 20 of 20 frame hashes equal with it off and on; run28: no full waits left).
+#if REX_PLATFORM_SWITCH
+constexpr bool k_tt_deko3d_resolve_fragments_default = true;
+#else
+constexpr bool k_tt_deko3d_resolve_fragments_default = false;
+#endif
+REXCVAR_DEFINE_BOOL(tt_deko3d_resolve_fragments, k_tt_deko3d_resolve_fragments_default, "TT/Renderer",
                     "deko3d renderer: a resolve's barriers (its source and destination going to the resolve layouts) "
                     "wait for the fragments and drop the texture cache instead of waiting for the whole GPU: the "
                     "resolves and blits are in the same command stream as the draws. About 14 full waits a frame in a "

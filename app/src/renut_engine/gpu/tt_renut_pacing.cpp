@@ -47,10 +47,12 @@ constexpr bool kSchedDefault = true;
 constexpr bool kSchedDefault = false;
 #endif
 REXCVAR_DEFINE_BOOL(tt_thread_cores_auto, kSchedDefault, "TT/Renderer",
-                    "The Switch: once two 10 s reports in a row show at least three guest threads besides the main "
-                    "thread above 20 % of a core (a match), the busiest gets core 2, the second core 0 and the third "
-                    "core 1 (the render thread's), the main thread core 0, as preferred cores only (Horizon may still "
-                    "move them). Logged once ([threads] tt_thread_cores_auto). Measured by each thread's own CPU time. "
+                    "The Switch: every 10 s report, the three busiest guest threads besides the main one (each above "
+                    "30 % of a core); when they change and stay the same for two reports, the busiest gets core 2, the "
+                    "second core 0 and the third core 1 (the render thread's), the main thread core 0, as preferred "
+                    "cores only (Horizon may still move them); threads no longer among them go back to the default. At "
+                    "most once every 30 s, each placement logged ([threads] tt_thread_cores_auto). Measured by each "
+                    "thread's own CPU time. "
                     "On by default on the Switch. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(tt_worker_wake_boost, kSchedDefault, "TT/Renderer",
@@ -155,8 +157,7 @@ void NoteRelease(Clock::time_point arrived, Clock::time_point released, bool lat
     // tt-nx (2026-11-29): tt_thread_cores_auto, from each thread's CPU time over these 10 s.
     static const bool auto_cores = REXCVAR_GET(tt_thread_cores_auto);
     static const bool wake_boost = REXCVAR_GET(tt_worker_wake_boost);
-    static bool placed = false;
-    if (auto_cores && !placed) placed = RexAutoPlaceGuestThreads(Ms(released - s.since) / 1000.0, wake_boost);
+    if (auto_cores) RexAutoPlaceGuestThreads(Ms(released - s.since) / 1000.0, wake_boost);
   }
   // The game thread's other measure: what its draws keep of the device (backend/queued.cpp).
   if (const std::string deltas = ::renut::gpu::SnapshotDeltaReport(); !deltas.empty())

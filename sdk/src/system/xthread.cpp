@@ -82,6 +82,7 @@ std::atomic<uint32_t> g_pref_rule_count{0};
 std::atomic<uint32_t> g_pref_gen{0};
 thread_local uint32_t t_pref_applied = 0;
 thread_local uint32_t t_entry = 0, t_entry_ordinal = 0, t_thread_id = 0;
+thread_local bool t_pref_set = false;  // a rule gave this thread its preferred core
 
 // tt-nx (2026-11-29, RexAutoPlaceGuestThreads): each guest thread's CPU time, published by the thread itself at its
 // first wait after the reporter asked (one system call per thread per 10 s report), so the reporter needs no handles.
@@ -188,9 +189,17 @@ static void ApplyGuestPreferredCore() {
                                               : r.entry == entry && (entry == 0 || r.ordinal == t_entry_ordinal);
     if (!match) continue;
     const bool ok = RexSwitchSetCurrentThreadCore(r.core);
+    t_pref_set = ok;
     REXSYS_INFO("[threads] guest thread {:X} (entry {:08X} #{}): preferred core {} ({})", t_thread_id, entry,
                 t_entry_ordinal, r.core, ok ? "set" : "refused");
     return;
+  }
+  // No rule any more for a thread that had one: back to the process's default core.
+  if (t_pref_set) {
+    t_pref_set = false;
+    const bool ok = RexSwitchSetCurrentThreadCore(-1);
+    REXSYS_INFO("[threads] guest thread {:X}: preferred core back to the default ({})", t_thread_id,
+                ok ? "set" : "refused");
   }
 #endif
 }
@@ -1741,17 +1750,21 @@ extern "C" uint32_t RexSetGuestThreadPreferredCores(const uint32_t* rules, uint3
 
 // tt-nx (2026-11-29, tt_thread_cores_auto / tt_worker_wake_boost): called by the app every report (about 10 s).
 // Each call asks every guest thread for its CPU time; two samples give each thread's share of a core in the window.
-// Once two windows in a row have at least three guest threads besides the main thread above 20 % of a core (a match,
-// not a menu), the main thread keeps core 0, the busiest other thread gets core 2, the second core 0 and the third
-// core 1 (where the render thread is), as preferred cores only; with boost, those three also wait at 0x3A (see
-// g_boost_gen). Once per run, logged. Returns true once it has placed them (then it stops asking).
+// The three busiest guest threads besides the main one, each above 30 % of a core, are the candidates. When the
+// candidates differ from the threads placed now and are the same three in two reports in a row, they are placed: the
+// main thread keeps core 0, the busiest gets core 2, the second core 0 and the third core 1 (where the render thread
+// is), as preferred cores only; with boost, those three also wait at 0x3A (see g_boost_gen). A thread no longer placed
+// goes back to the process's default core and priority at its next wait. At most one placement every 30 s; each one is
+// logged. (The first version placed once only: run28 placed the menu's busy threads, and the match's workers, made
+// later, were never placed.) Returns true while a placement is in force.
 extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
 #if REX_PLATFORM_SWITCH
   static uint64_t last_ticks[kCpuSlots];
   static uint32_t last_tid[kCpuSlots];
-  static uint32_t busy_windows = 0;
-  static bool done = false;
-  if (done) return true;
+  static uint32_t placed[3] = {0, 0, 0}, candidate[3] = {0, 0, 0};
+  static uint32_t candidate_windows = 0;
+  static double since_placement = 1e9;
+  since_placement += seconds;
   const uint32_t gen = g_cpu_gen.load(std::memory_order_relaxed);
   struct Busy {
     uint32_t tid;
@@ -1771,29 +1784,43 @@ extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
       last_tid[i] = tid;
     }
   }
-  std::sort(busy.begin(), busy.end(), [](const Busy& a, const Busy& b) { return a.share > b.share; });
-  const bool steady = busy.size() >= 3 && busy[2].share >= 0.20;
-  busy_windows = steady ? busy_windows + 1 : 0;
-  if (busy_windows >= 2) {
-    const uint32_t rules[] = {0u,          0u,          0u,   // the main thread: core 0
-                              0xFFFFFFFFu, busy[0].tid, 2u,   // the busiest other thread: core 2
-                              0xFFFFFFFFu, busy[1].tid, 0u,   // the second: core 0
-                              0xFFFFFFFFu, busy[2].tid, 1u};  // the third: core 1
-    RexSetGuestThreadPreferredCores(rules, 4);
-    if (boost) {
-      for (uint32_t i = 0; i < kMaxBoosted; ++i)
-        g_boost_tids[i].store(i < 3 ? busy[i].tid : 0u, std::memory_order_relaxed);
-      g_boost_gen.fetch_add(1, std::memory_order_acq_rel);
-    }
-    REXSYS_INFO("[threads] tt_thread_cores_auto: main on core 0, thread {:X} ({:.0f} %) on 2, {:X} ({:.0f} %) on 0, "
-                "{:X} ({:.0f} %) on 1 (preferred cores){}",
-                busy[0].tid, busy[0].share * 100, busy[1].tid, busy[1].share * 100, busy[2].tid, busy[2].share * 100,
-                boost ? "; those three wait at priority 0x3A (tt_worker_wake_boost)" : "");
-    done = true;
-    return true;
-  }
   g_cpu_gen.store(gen + 1, std::memory_order_release);  // the next window's samples
-  return false;
+  std::sort(busy.begin(), busy.end(), [](const Busy& a, const Busy& b) { return a.share > b.share; });
+  const bool full = busy.size() >= 3 && busy[2].share >= 0.30;
+  auto same_set = [](const uint32_t* a, const uint32_t* b) {
+    for (int i = 0; i < 3; ++i) {
+      bool found = false;
+      for (int j = 0; j < 3; ++j) found |= a[i] == b[j];
+      if (!found) return false;
+    }
+    return true;
+  };
+  const bool any_placed = placed[0] != 0;
+  if (!full) {
+    candidate_windows = 0;
+    return any_placed;
+  }
+  const uint32_t now[3] = {busy[0].tid, busy[1].tid, busy[2].tid};
+  candidate_windows = same_set(now, candidate) ? candidate_windows + 1 : 1;
+  std::copy(now, now + 3, candidate);
+  if (candidate_windows < 2 || (any_placed && same_set(now, placed)) || since_placement < 30.0) return any_placed;
+  const uint32_t rules[] = {0u,          0u,     0u,   // the main thread: core 0
+                            0xFFFFFFFFu, now[0], 2u,   // the busiest other thread: core 2
+                            0xFFFFFFFFu, now[1], 0u,   // the second: core 0
+                            0xFFFFFFFFu, now[2], 1u};  // the third: core 1
+  RexSetGuestThreadPreferredCores(rules, 4);
+  if (boost) {
+    for (uint32_t i = 0; i < kMaxBoosted; ++i) g_boost_tids[i].store(i < 3 ? now[i] : 0u, std::memory_order_relaxed);
+    g_boost_gen.fetch_add(1, std::memory_order_acq_rel);
+  }
+  REXSYS_INFO("[threads] tt_thread_cores_auto{}: main on core 0, thread {:X} ({:.0f} %) on 2, {:X} ({:.0f} %) on 0, "
+              "{:X} ({:.0f} %) on 1 (preferred cores){}{}",
+              any_placed ? " (again)" : "", now[0], busy[0].share * 100, now[1], busy[1].share * 100, now[2],
+              busy[2].share * 100, boost ? "; those three wait at priority 0x3A (tt_worker_wake_boost)" : "",
+              any_placed ? fmt::format("; before: {:X} {:X} {:X}", placed[0], placed[1], placed[2]) : std::string());
+  std::copy(now, now + 3, placed);
+  since_placement = 0.0;
+  return true;
 #else
   (void)seconds;
   (void)boost;
