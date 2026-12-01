@@ -661,6 +661,15 @@ void banjoEarlyAlphaQuad(bool fails)
 #ifdef __spirv__
 [[vk::constant_id(900)]] const uint g_banjoBlendSkip = 0;
 #endif
+
+// tt-nx (2026-11-30, tt_renut_shadow_taps): 1 = the shadow receivers rewritten by tools/tt_shadow_taps.py take half
+// their shadow-map taps (the second group of four repeats the first group's depths). Specialization constant 910, set
+// by the renderer (render/pipeline.cpp). 0, the default and the only value outside SPIR-V: the game's own shaders.
+#ifdef __spirv__
+[[vk::constant_id(910)]] const uint g_ttShadowTaps = 0;
+#else
+static const uint g_ttShadowTaps = 0;
+#endif
 void banjoBlendSkip(float4 c)
 {
 #ifdef __spirv__

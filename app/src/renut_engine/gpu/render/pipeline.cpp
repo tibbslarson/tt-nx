@@ -60,9 +60,24 @@ REXCVAR_DEFINE_STRING(renut_pipeline_list, "pipeline_list.bin", "Nuts&Bolts/Grap
                       "The pipelines the renderer has built, which it builds ahead of use at the "
                       "next start (delete it to start over)");
 
+// tt-nx (2026-11-30): half the shadow-map taps of the shadow receivers tools/tt_shadow_taps.py rewrote (specialization
+// constant 910). Changes the shadows' soft edges slightly; the first time each pipeline is made with it, its shader
+// variant is compiled (and kept in the shader cache).
+REXCVAR_DEFINE_INT32(tt_renut_shadow_taps, 0, "TT/Renderer",
+                     "Renut's renderer: 1 = the shadow receivers take half their shadow-map taps (four of eight per "
+                     "shadow map, each counted twice): about 1 ms of GPU time a frame in a match, slightly different "
+                     "shadow edges. 0 (default): the game's own shaders. Read at start")
+    .range(0, 1)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace renut::gpu {
 
 namespace {
+
+int32_t TtShadowTaps() {
+  static const int32_t taps = REXCVAR_GET(tt_renut_shadow_taps);
+  return taps;
+}
 
 struct CachedPipeline {
   PipelineKey key;
@@ -354,6 +369,9 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
       spec[spec_count++] = plume::RenderSpecConstant(1000 + w * 32 + b, (key.bool_values[w] >> b) & 1u);
     }
   }
+  // tt-nx (2026-11-30, tt_renut_shadow_taps): half the shadow-map taps in the rewritten shadow receivers (constant 910).
+  if (key.pixel_shader && TtShadowTaps() != 0)
+    spec[spec_count++] = plume::RenderSpecConstant(910, uint32_t(TtShadowTaps()));
   // banjo-nx (banjo_gpu_blend_skip): the pixel shader's discard of pixels the blend would not change.
   if (key.blend_skip)
     spec[spec_count++] = plume::RenderSpecConstant(900, key.blend_skip);
