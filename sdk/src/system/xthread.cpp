@@ -91,6 +91,8 @@ std::atomic<uint32_t> g_pref_gen{0};
 thread_local uint32_t t_pref_applied = 0;
 thread_local uint32_t t_entry = 0, t_entry_ordinal = 0, t_thread_id = 0;
 thread_local bool t_pref_set = false;  // a rule gave this thread its preferred core
+thread_local bool t_pref_hard = false;  // ... and its mask (a hard rule: core | kHardCore)
+constexpr int kHardCore = 0x100;          // a rule's core with this bit: that core only (mask), not preferred
 
 // tt-nx (2026-11-29, RexAutoPlaceGuestThreads): each guest thread's CPU time, published by the thread itself at its
 // first wait after the reporter asked (one system call per thread per 10 s report), so the reporter needs no handles.
@@ -196,15 +198,22 @@ static void ApplyGuestPreferredCore() {
     const bool match = r.entry == 0xFFFFFFFFu ? r.ordinal == t_thread_id
                                               : r.entry == entry && (entry == 0 || r.ordinal == t_entry_ordinal);
     if (!match) continue;
-    const bool ok = RexSwitchSetCurrentThreadCore(r.core);
+    const int core = r.core & 0xFF;
+    const bool hard = (r.core & kHardCore) != 0;
+    // A thread pinned before and now only preferred gets the process's cores back first.
+    if (t_pref_hard && !hard) RexSwitchSetCurrentThreadMask(core, 0x7);
+    const bool ok = hard ? RexSwitchSetCurrentThreadMask(core, 1ull << core) : RexSwitchSetCurrentThreadCore(core);
     t_pref_set = ok;
-    REXSYS_INFO("[threads] guest thread {:X} (entry {:08X} #{}): preferred core {} ({})", t_thread_id, entry,
-                t_entry_ordinal, r.core, ok ? "set" : "refused");
+    t_pref_hard = ok && hard;
+    REXSYS_INFO("[threads] guest thread {:X} (entry {:08X} #{}): {} core {} ({})", t_thread_id, entry,
+                t_entry_ordinal, hard ? "only" : "preferred", core, ok ? "set" : "refused");
     return;
   }
-  // No rule any more for a thread that had one: back to the process's default core.
+  // No rule any more for a thread that had one: back to the process's default core (and all its cores).
   if (t_pref_set) {
     t_pref_set = false;
+    if (t_pref_hard) RexSwitchSetCurrentThreadMask(2, 0x7);
+    t_pref_hard = false;
     const bool ok = RexSwitchSetCurrentThreadCore(-1);
     REXSYS_INFO("[threads] guest thread {:X}: preferred core back to the default ({})", t_thread_id,
                 ok ? "set" : "refused");
@@ -1776,7 +1785,7 @@ extern "C" uint32_t RexSetGuestThreadPreferredCores(const uint32_t* rules, uint3
 // goes back to the process's default core and priority at its next wait. At most one placement every 30 s; each one is
 // logged. (The first version placed once only: run28 placed the menu's busy threads, and the match's workers, made
 // later, were never placed.) Returns true while a placement is in force.
-extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
+extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost, bool hard) {
 #if REX_PLATFORM_SWITCH
   static uint64_t last_ticks[kCpuSlots];
   static uint32_t last_tid[kCpuSlots];
@@ -1824,7 +1833,7 @@ extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
   std::copy(now, now + 3, candidate);
   if (candidate_windows < 2 || (any_placed && same_set(now, placed)) || since_placement < 30.0) return any_placed;
   const uint32_t rules[] = {0u,          0u,     0u,   // the main thread: core 0
-                            0xFFFFFFFFu, now[0], 2u,   // the busiest other thread: core 2
+                            0xFFFFFFFFu, now[0], hard ? 2u | kHardCore : 2u,  // the busiest: core 2
                             0xFFFFFFFFu, now[1], 0u,   // the second: core 0
                             0xFFFFFFFFu, now[2], 1u};  // the third: core 1
   RexSetGuestThreadPreferredCores(rules, 4);
@@ -1832,9 +1841,10 @@ extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
     for (uint32_t i = 0; i < kMaxBoosted; ++i) g_boost_tids[i].store(i < 3 ? now[i] : 0u, std::memory_order_relaxed);
     g_boost_gen.fetch_add(1, std::memory_order_acq_rel);
   }
-  REXSYS_INFO("[threads] tt_thread_cores_auto{}: main on core 0, thread {:X} ({:.0f} %) on 2, {:X} ({:.0f} %) on 0, "
+  REXSYS_INFO("[threads] tt_thread_cores_auto{}: main on core 0, thread {:X} ({:.0f} %) on 2{}, {:X} ({:.0f} %) on 0, "
               "{:X} ({:.0f} %) on 1 (preferred cores){}{}",
-              any_placed ? " (again)" : "", now[0], busy[0].share * 100, now[1], busy[1].share * 100, now[2],
+              any_placed ? " (again)" : "", now[0], busy[0].share * 100, hard ? " only" : "", now[1],
+              busy[1].share * 100, now[2],
               busy[2].share * 100, boost ? "; those three wait at priority 0x3A (tt_worker_wake_boost)" : "",
               any_placed ? fmt::format("; before: {:X} {:X} {:X}", placed[0], placed[1], placed[2]) : std::string());
   std::copy(now, now + 3, placed);
@@ -1843,6 +1853,7 @@ extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost) {
 #else
   (void)seconds;
   (void)boost;
+  (void)hard;
   return false;
 #endif
 }

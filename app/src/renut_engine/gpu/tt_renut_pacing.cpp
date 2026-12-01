@@ -39,7 +39,7 @@
 
 extern "C" void RexGuestWaitReport(double seconds, uint32_t frames);  // sdk/src/system/xobject.cpp (tt-nx)
 // tt-nx (2026-11-29): sdk/src/system/xthread.cpp.
-extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost);
+extern "C" bool RexAutoPlaceGuestThreads(double seconds, bool boost, bool hard);
 // On by default on the Switch (run24, 2026-11-29: 44 -> 48 fps in a match with both); the PC is not affected.
 #if REX_PLATFORM_SWITCH
 constexpr bool kSchedDefault = true;
@@ -54,6 +54,12 @@ REXCVAR_DEFINE_BOOL(tt_thread_cores_auto, kSchedDefault, "TT/Renderer",
                     "most once every 30 s, each placement logged ([threads] tt_thread_cores_auto). Measured by each "
                     "thread's own CPU time. "
                     "On by default on the Switch. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tt-nx (2026-11-30): a test of worker 14's start delay (run34: 1.8 ms from the main thread's signal on average).
+REXCVAR_DEFINE_BOOL(tt_thread_cores_hard, false, "TT/Renderer",
+                    "The Switch, with tt_thread_cores_auto: the busiest guest thread runs on core 2 only (its mask), "
+                    "instead of preferring it, so Horizon never moves it to a busy core; the background threads "
+                    "pinned to core 2 wait while it works. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(tt_worker_wake_boost, kSchedDefault, "TT/Renderer",
                     "The Switch, with tt_thread_cores_auto: the three threads it places wait at priority 0x3A, one "
@@ -157,7 +163,8 @@ void NoteRelease(Clock::time_point arrived, Clock::time_point released, bool lat
     // tt-nx (2026-11-29): tt_thread_cores_auto, from each thread's CPU time over these 10 s.
     static const bool auto_cores = REXCVAR_GET(tt_thread_cores_auto);
     static const bool wake_boost = REXCVAR_GET(tt_worker_wake_boost);
-    if (auto_cores) RexAutoPlaceGuestThreads(Ms(released - s.since) / 1000.0, wake_boost);
+    static const bool hard_core = REXCVAR_GET(tt_thread_cores_hard);
+    if (auto_cores) RexAutoPlaceGuestThreads(Ms(released - s.since) / 1000.0, wake_boost, hard_core);
   }
   // The game thread's other measure: what its draws keep of the device (backend/queued.cpp).
   if (const std::string deltas = ::renut::gpu::SnapshotDeltaReport(); !deltas.empty())
