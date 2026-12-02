@@ -126,6 +126,12 @@ REXCVAR_DEFINE_BOOL(tt_renut_direct_resolve_mips, true, "TT/Renderer",
                     "engine, which plume fences with a full barrier on each side. The same texels. Off: the scratch "
                     "target and the copy")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tt-nx (2026-12-02): diagnostics only.
+REXCVAR_DEFINE_BOOL(tt_renut_resolve_audit, false, "TT/Diagnostics",
+                    "Renut's renderer: count the colour resolves by source size and samples, and how many went into a "
+                    "texture that nothing sampled since its previous resolve (work that could be skipped); a [renut] "
+                    "resolve audit line every 10 s. Changes nothing drawn. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(tt_renut_colour_handover, true, "TT/Renderer",
                     "Renut's renderer: a resolve of a whole single-sampled colour target into a destination of its "
                     "size is not copied: the destination's content stays in the target's image (the present and the "
@@ -5339,6 +5345,56 @@ void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect
   }
 }
 
+// tt-nx (2026-12-02, tt_renut_resolve_audit): per destination texture, whether something sampled it since its last
+// resolve; per source size and samples, the resolves and those whose previous result nobody read. Render thread only
+// (resolves and binds run under the renderer's lock). Outside the file's anonymous namespace: textures.cpp calls
+// TtResolveAuditRead.
+}  // namespace
+
+namespace {
+struct ResolveAudit {
+  bool read = true;
+  uint32_t key = 0;
+};
+std::unordered_map<const void *, ResolveAudit> g_resolve_audit;
+struct ResolveAuditCount {
+  uint64_t resolves = 0, unread = 0;
+};
+std::map<uint64_t, ResolveAuditCount> g_resolve_audit_counts;  // (width << 24 | height << 8 | samples)
+bool ResolveAuditOn() {
+  static const bool on = REXCVAR_GET(tt_renut_resolve_audit);
+  return on;
+}
+}  // namespace
+
+void TtResolveAuditResolve(const void *dest, uint32_t width, uint32_t height, uint32_t samples) {
+  if (!ResolveAuditOn()) return;
+  ResolveAudit &a = g_resolve_audit[dest];
+  ResolveAuditCount &c = g_resolve_audit_counts[(uint64_t(width) << 24) | (uint64_t(height) << 8) | samples];
+  ++c.resolves;
+  if (!a.read) ++c.unread;
+  a.read = false;
+}
+
+void TtResolveAuditRead(const void *dest) {
+  if (!ResolveAuditOn()) return;
+  auto it = g_resolve_audit.find(dest);
+  if (it != g_resolve_audit.end()) it->second.read = true;
+}
+
+std::string TtResolveAuditReport(uint64_t frames) {
+  if (!ResolveAuditOn() || !frames) return {};
+  std::string out = "resolve audit (per frame, by source size and samples):";
+  for (auto &[k, c] : g_resolve_audit_counts)
+    out += fmt::format(" {}x{} x{}: {:.1f} resolves, {:.1f} into a texture unread since its last;", k >> 24,
+                       (k >> 8) & 0xFFFF, k & 0xFF, double(c.resolves) / double(frames),
+                       double(c.unread) / double(frames));
+  g_resolve_audit_counts.clear();
+  return out;
+}
+
+namespace {
+
 // banjo-nx (2026-10-18, banjo_deko3d_draw_resolves): a single-sampled colour resolve drawn into the destination
 // (shaders/host/resolve_copy_ps.hlsl) rather than copied. deko3d copies images on the copy engine, which plume_deko3d
 // fences with a full barrier before and after (the 3D engine idle for the whole copy); a draw is ordered by the usual
@@ -5993,6 +6049,7 @@ void ResolveStateLocked(const u8 *device_state, u32 flags, const ClearRect *sour
         // banjo-nx (2026-10-19, banjo_renut_resolve_skip): the same resolve of an unchanged source is in dest already.
         banjo::renut_gpu::CountSkippedResolve(false);
       } else if (fits) {
+        TtResolveAuditResolve(dest, surface->width, surface->height, uint32_t(surface->samples));  // tt-nx
         dest->resolve_signature = sig;
         g_bound.framebuffer = nullptr;
         // The destination is of the surface's scale.

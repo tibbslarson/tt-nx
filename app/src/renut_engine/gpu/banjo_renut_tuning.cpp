@@ -518,6 +518,10 @@ REXCVAR_DEFINE_BOOL(banjo_renut_precise_barriers, true, "Banjo/Enhancements",
                     "declared accesses instead of MEMORY_READ | MEMORY_WRITE on both sides, which NVK turns into "
                     "cache flushes and invalidations at every barrier. Same ordering for every access that exists");
 
+namespace renut::gpu {
+std::string TtResolveAuditReport(uint64_t frames);  // tt-nx (2026-12-02): render/draw.cpp, tt_renut_resolve_audit
+}  // namespace renut::gpu
+
 namespace banjo::renut_gpu {
 
 // sa2-nx (2026-11-05, from kameo-nx): the latency test's clock, at the end of this file.
@@ -779,6 +783,8 @@ void StatsGameFrame() {
     REXLOG_INFO("[renut] {}", deko3d::Report());
     if (const std::string reasons = deko3d::BarrierReasonReport(t.game_frames); !reasons.empty())  // tt-nx (2026-11-29)
       REXLOG_INFO("[deko3d] {}", reasons);
+    if (const std::string audit = ::renut::gpu::TtResolveAuditReport(t.game_frames); !audit.empty())  // tt-nx
+      REXLOG_INFO("[renut] {}", audit);
 #endif
   REXLOG_INFO("[renut] draw kinds: {} depth-only ({} of them without alpha test or alpha to coverage, with a pixel "
               "shader; {} drawn without it, banjo_gpu_depth_only), {} writing nothing, {} writing part of a target's "
