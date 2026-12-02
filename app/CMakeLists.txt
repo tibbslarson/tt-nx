@@ -129,9 +129,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endforeach()
 endif()
 
-# tt-nx (2026-12-01): the store cards' marks compiled out of the game code (tools/store_cards.py's REX_STORE_CARDS_OFF),
-# to measure what they cost the guest threads; the renderer then hashes its copies as before (g_banjo_store_cards).
-option(TT_STORE_CARDS "Guest stores mark their page's store card (tools/store_cards.py)" ON)
+# tt-nx (2026-12-01): the store cards' marks compiled out of the game code (tools/store_cards.py's REX_STORE_CARDS_OFF);
+# the renderer then hashes its copies as before (g_banjo_store_cards).
+# Off by default (run37, 2026-12-02): without the marks the CPU frame went from 17.2 to 15.8 ms (50.3 -> 51.9 fps; the
+# frame is now limited by the GPU); the renderer's own hashing costs less than the marks did on the guest threads.
+option(TT_STORE_CARDS "Guest stores mark their page's store card (tools/store_cards.py)" OFF)
 if(NOT TT_STORE_CARDS)
     foreach(target tabletennis tabletennis_recomp)
         if(TARGET ${target})
