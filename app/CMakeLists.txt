@@ -129,6 +129,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endforeach()
 endif()
 
+# tt-nx (2026-12-01): the store cards' marks compiled out of the game code (tools/store_cards.py's REX_STORE_CARDS_OFF),
+# to measure what they cost the guest threads; the renderer then hashes its copies as before (g_banjo_store_cards).
+option(TT_STORE_CARDS "Guest stores mark their page's store card (tools/store_cards.py)" ON)
+if(NOT TT_STORE_CARDS)
+    foreach(target tabletennis tabletennis_recomp)
+        if(TARGET ${target})
+            target_compile_definitions(${target} PRIVATE REX_STORE_CARDS_OFF)
+        endif()
+    endforeach()
+endif()
+
 # Nintendo Switch (step 8; sa2-nx's app/CMakeLists.txt, cut down).
 if(REXGLUE_PLATFORM_SWITCH)
     # Link-time optimisation of the game code and the app (sa2-nx's; nfsmw-nx / UnleashedRecomp-NX): faster on the

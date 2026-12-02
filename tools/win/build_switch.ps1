@@ -9,6 +9,7 @@ param(
     [int]$Jobs = 8,
     [switch]$Reconfigure,
     [switch]$Lto,
+    [switch]$NoStoreCards,
     [int]$LtoJobs = 4
 )
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -49,7 +50,8 @@ if (-not (Test-Path (Join-Path $make 'make.exe'))) {
     }
 }
 $env:PATH = "$make;$env:PATH"
-& cmake $build "-DTT_SWITCH_LTO=$(if ($Lto) { 'ON' } else { 'OFF' })" "-DTT_SWITCH_LTO_JOBS=$LtoJobs" | Out-Null
+& cmake $build "-DTT_SWITCH_LTO=$(if ($Lto) { 'ON' } else { 'OFF' })" "-DTT_SWITCH_LTO_JOBS=$LtoJobs" `
+    "-DTT_STORE_CARDS=$(if ($NoStoreCards) { 'OFF' } else { 'ON' })" | Out-Null
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & cmake --build $build -j $Jobs
 exit $LASTEXITCODE
