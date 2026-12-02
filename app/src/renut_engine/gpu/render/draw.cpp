@@ -5356,7 +5356,7 @@ struct ResolveAudit {
   bool read = true;
   uint32_t key = 0;
 };
-std::unordered_map<const void *, ResolveAudit> g_resolve_audit;
+std::unordered_map<u32, ResolveAudit> g_resolve_audit;  // by the destination's guest address
 struct ResolveAuditCount {
   uint64_t resolves = 0, unread = 0;
 };
@@ -5367,7 +5367,7 @@ bool ResolveAuditOn() {
 }
 }  // namespace
 
-void TtResolveAuditResolve(const void *dest, uint32_t width, uint32_t height, uint32_t samples) {
+void TtResolveAuditResolve(u32 dest, uint32_t width, uint32_t height, uint32_t samples) {
   if (!ResolveAuditOn()) return;
   ResolveAudit &a = g_resolve_audit[dest];
   ResolveAuditCount &c = g_resolve_audit_counts[(uint64_t(width) << 24) | (uint64_t(height) << 8) | samples];
@@ -5376,7 +5376,7 @@ void TtResolveAuditResolve(const void *dest, uint32_t width, uint32_t height, ui
   a.read = false;
 }
 
-void TtResolveAuditRead(const void *dest) {
+void TtResolveAuditRead(u32 dest) {
   if (!ResolveAuditOn()) return;
   auto it = g_resolve_audit.find(dest);
   if (it != g_resolve_audit.end()) it->second.read = true;
@@ -6049,7 +6049,7 @@ void ResolveStateLocked(const u8 *device_state, u32 flags, const ClearRect *sour
         // banjo-nx (2026-10-19, banjo_renut_resolve_skip): the same resolve of an unchanged source is in dest already.
         banjo::renut_gpu::CountSkippedResolve(false);
       } else if (fits) {
-        TtResolveAuditResolve(dest, surface->width, surface->height, uint32_t(surface->samples));  // tt-nx
+        TtResolveAuditResolve(dest->guest_va, surface->width, surface->height, uint32_t(surface->samples));  // tt-nx
         dest->resolve_signature = sig;
         g_bound.framebuffer = nullptr;
         // The destination is of the surface's scale.

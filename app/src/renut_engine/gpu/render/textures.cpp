@@ -1090,10 +1090,11 @@ void TransitionTextureLocked(HostTexture *texture, plume::RenderTextureLayout la
   texture->layout = layout;
 }
 
-void TtResolveAuditRead(const void *dest);  // tt-nx (2026-12-02): render/draw.cpp, tt_renut_resolve_audit
+void TtResolveAuditRead(u32 dest);  // tt-nx (2026-12-02): render/draw.cpp, tt_renut_resolve_audit (by guest address)
 
 TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetch, BindEffects *fx) {
   TextureBinding binding;
+  TtResolveAuditRead(texture_va);  // tt-nx (2026-12-02): any texture bound at a resolve destination's address
   binding.dimension = HostDimension(device_fetch);
   binding.slot = NullSlot(binding.dimension);
   if (!texture_va)
@@ -1161,7 +1162,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
   const u32 swizzle = fetch.Swizzle();
   if (HostTexture *resolved = ResolvedAlias(texture_va, fetch, desc)) {
     resolved->used_frame = g_frame;
-    TtResolveAuditRead(resolved);  // tt-nx (2026-12-02)
+    TtResolveAuditRead(resolved->guest_va);  // tt-nx (2026-12-02): read through another address of its memory
     if (resolved->words)
       banjo::renut_gpu::CountDepthFloatSampled();  // banjo-nx (2026-10-18): a depth resolve's float target sampled
     ColourHandOverBeforeReadLocked(*resolved);  // sa2-nx (2026-10-28, tt_renut_colour_handover)
