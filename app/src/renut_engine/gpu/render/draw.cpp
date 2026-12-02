@@ -5346,8 +5346,10 @@ void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect
 }
 
 // tt-nx (2026-12-02, tt_renut_resolve_audit): per destination texture, whether something sampled it since its last
-// resolve; per source size and samples, the resolves and those whose previous result nobody read. Render thread only
-// (resolves and binds run under the renderer's lock). Outside the file's anonymous namespace: textures.cpp calls
+// resolve; per source size and samples, the resolves and those whose previous result nobody read. Resolves and binds
+// run on the render thread, but the report runs on the game thread (StatsGameFrame), so everything is under
+// g_resolve_audit_lock: the report's clear() racing the render thread's insert corrupted the heap (run40's mid-match
+// crash, caught later by the XMA decoder's free). Outside the file's anonymous namespace: textures.cpp calls
 // TtResolveAuditRead.
 }  // namespace
 
@@ -5361,6 +5363,7 @@ struct ResolveAuditCount {
   uint64_t resolves = 0, unread = 0;
 };
 std::map<uint64_t, ResolveAuditCount> g_resolve_audit_counts;  // (width << 24 | height << 8 | samples)
+std::mutex g_resolve_audit_lock;
 bool ResolveAuditOn() {
   static const bool on = REXCVAR_GET(tt_renut_resolve_audit);
   return on;
@@ -5369,6 +5372,7 @@ bool ResolveAuditOn() {
 
 void TtResolveAuditResolve(u32 dest, uint32_t width, uint32_t height, uint32_t samples) {
   if (!ResolveAuditOn()) return;
+  std::lock_guard<std::mutex> lock(g_resolve_audit_lock);
   ResolveAudit &a = g_resolve_audit[dest];
   ResolveAuditCount &c = g_resolve_audit_counts[(uint64_t(width) << 24) | (uint64_t(height) << 8) | samples];
   ++c.resolves;
@@ -5378,12 +5382,14 @@ void TtResolveAuditResolve(u32 dest, uint32_t width, uint32_t height, uint32_t s
 
 void TtResolveAuditRead(u32 dest) {
   if (!ResolveAuditOn()) return;
+  std::lock_guard<std::mutex> lock(g_resolve_audit_lock);
   auto it = g_resolve_audit.find(dest);
   if (it != g_resolve_audit.end()) it->second.read = true;
 }
 
 std::string TtResolveAuditReport(uint64_t frames) {
   if (!ResolveAuditOn() || !frames) return {};
+  std::lock_guard<std::mutex> lock(g_resolve_audit_lock);
   std::string out = "resolve audit (per frame, by source size and samples):";
   for (auto &[k, c] : g_resolve_audit_counts)
     out += fmt::format(" {}x{} x{}: {:.1f} resolves, {:.1f} into a texture unread since its last;", k >> 24,
