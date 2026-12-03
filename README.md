@@ -1,11 +1,29 @@
-# tt-nx: Rockstar Games presents Table Tennis on Nintendo Switch (work in progress)
+# tt-nx: Rockstar Games presents Table Tennis on Nintendo Switch
 
 A port of the Xbox 360 game **Rockstar Games presents Table Tennis** to the Nintendo Switch by static recompilation:
 the game's PowerPC code is translated to C++ with [ReXGlue](https://github.com/rexglue/rexglue-sdk), then built for
 the PC (to test) and for the Switch.
 
-**Status: step 3 of the plan, the project skeleton.** Nothing runs on the Switch yet. The goal of the next step is the
-same game you already have from Table-Tennis-Rockstar-PC, built from this tree on Windows.
+**Status: playable on the Switch** (December 2026). Matches, menus and sound work. Matches run at about 50-52 fps
+docked with an overclock (the GPU is the limit), with the picture the game draws on the Xbox 360: 1280x720, scaled
+to the TV.
+
+### Speed, and why an overclock is recommended
+
+| Mode | Clocks | Speed in a match |
+|---|---|---|
+| Docked | overclocked with sys-clk | about 50-52 fps |
+| Handheld | stock | about 25 fps: too slow to play well |
+| Handheld | stock, drawn at 480 lines (test build) | about 30 fps |
+
+The recommendation for **both modes** is an overclock with [sys-clk](https://github.com/retronx-team/sys-clk), the
+GPU at your docked clock in handheld too. An overclock is unofficial, runs the console warmer and drains the battery
+faster in handheld: your choice, at your own risk. The game itself changes no clocks.
+
+The settings that gave this speed are the Switch build's defaults (2x anti-aliasing for the scene instead of the
+game's 4x, the busy game threads placed on their own cores, native versions of the hottest cloth functions); a
+missing `tabletennis.toml` is written with them. `docs/switch-testing.md` says how to start the game and what to send
+when something goes wrong.
 
 You need your own unmodified retail **Table Tennis ISO** (title ID `545407DF`). Nothing from the game is in this
 repository, and nothing made from it ever goes in: the extracted files, the generated code and the built program stay
@@ -27,7 +45,9 @@ gaps".
 
 ## Build
 
-[docs/building.md](docs/building.md): extract the ISO, build the code generator, translate, build and run on the PC.
+[docs/building.md](docs/building.md): extract the ISO, build the code generator, translate, build and run on the PC,
+then section 8 for the Switch (devkitPro, the shaders for deko3d, the NRO with `-Lto`, the SD card). Everything is
+built on your own computer from your own ISO; no built program or game file is shared.
 
 ## Licence
 

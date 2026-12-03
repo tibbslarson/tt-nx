@@ -12,6 +12,9 @@
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | downloaded by `tools/deko3d_build_tools.sh` (a PC tool of the Switch shader chain), not in the repository | Apache-2.0 |
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.92.5, as sa2-nx carries it | `app/thirdparty/imgui`: Renut's overlay | MIT |
 | [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) 1.8.2407 | downloaded by `tools/fetch_dxc.py`, not in the repository | MIT / LLVM (its release's licence files) |
+| [libnx](https://github.com/switchbrew/libnx) and [deko3d](https://github.com/devkitPro/deko3d) by switchbrew / fincs, from devkitPro's packages | Linked into the Switch NRO (the Horizon system calls; the GPU API) | ISC (libnx), zlib (deko3d) |
+| [FFmpeg](https://ffmpeg.org) (Xenia's fork with the XMA decoder), as the ReXGlue SDK carries it | `sdk/thirdparty/FFmpeg`: the game's XMA audio | LGPL-2.1 or later (`sdk/thirdparty/FFmpeg/LICENSE.md`) |
+| The other libraries in `sdk/thirdparty` (fmt, spdlog, toml++, xxHash, zstd and others) | The SDK | Each library's own licence file in its folder |
 | [Table-Tennis-Linux](https://github.com/ThisIsAkill/Table-Tennis-Linux) by ThisIsAkill (Akhil Moola) | The network callback thunks in `app/overrides.toml` (through Table-Tennis-Rockstar-PC) | MIT |
 
 ## MIT licence of Table-Tennis-Rockstar-PC
