@@ -66,6 +66,14 @@ REXCVAR_DEFINE_BOOL(tt_renut_msaa_small_cap, k_tt_renut_msaa_small_cap_default, 
                     "targets tt_renut_msaa_cap takes: the effect buffers, 320x180 at 4x in Table Tennis) with one "
                     "sample, so they need no resolve. Changes the effects' edges slightly. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tt-nx (2026-12-03): the cap one size at a time, to find which target darkened the picture (run29-31 capped three:
+// 640x360 and two at 320x180; together about 0.5 ms of GPU time a frame).
+REXCVAR_DEFINE_INT32(tt_renut_msaa_small_targets, 0, "TT/Renderer",
+                     "Renut's renderer: which of the game's small multisampled targets get one sample: 0 = none "
+                     "(default; tt_renut_msaa_small_cap = true means 3), 1 = the larger ones (above 320x180: "
+                     "640x360 in Table Tennis), 2 = the 320x180 ones and smaller, 3 = all. Read at start")
+    .range(0, 3)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(tt_renut_msaa_cap, 0, "TT/Renderer",
                      "Renut's renderer: the most samples the game's own multisampled scene targets get: 0 = the "
                      "game's own (4x, default), 2 = 2x, 1 = off (single-sample). Fewer samples cost less GPU time "
@@ -245,8 +253,10 @@ bool BuildTarget(HostSurface &surface, const d3d::SurfaceDesc &desc, uint32_t mi
   // tt-nx (2026-11-29, tt_renut_msaa_small_cap): the small multisampled targets with one sample.
   if (surface.samples != plume::RenderSampleCount::COUNT_1 && !(g_tiling_width && g_tiling_height) &&
       surface.width <= 640 && surface.height <= 360) {
-    static const bool small_cap = REXCVAR_GET(tt_renut_msaa_small_cap);
-    if (small_cap) {
+    static const int small_targets =
+        REXCVAR_GET(tt_renut_msaa_small_cap) ? 3 : int(REXCVAR_GET(tt_renut_msaa_small_targets));
+    const bool larger = surface.width > 320 || surface.height > 180;
+    if (small_targets & (larger ? 1 : 2)) {
       static uint32_t logged = 0;
       if (logged++ < 8)
         RGPU_INFO("Small target {:08X}: {}x{}, {} samples -> 1 (tt_renut_msaa_small_cap)", surface.guest_va,
