@@ -14,7 +14,14 @@ REXCVAR_DEFINE_INT32(tt_render_height_handheld, 720, "TT",
                      "game's own 1280x720. 480, 720, 1080, 1440 or 2160; the width follows at 16:9")
     .range(180, 4320)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(tt_render_height_docked, 1080, "TT",
+// tt-nx (2026-12-03): 720 on the Switch by default (its built-in shader package draws at 1280x720 only; the owner's
+// best settings); the PC keeps 1080.
+#if REX_PLATFORM_SWITCH
+constexpr int32_t kDockedHeightDefault = 720;
+#else
+constexpr int32_t kDockedHeightDefault = 1080;
+#endif
+REXCVAR_DEFINE_INT32(tt_render_height_docked, kDockedHeightDefault, "TT",
                      "Renut's renderer: render height in docked mode (the TV): 1080 = 1920x1080. Switching between "
                      "docked and handheld changes it at the next frame")
     .range(180, 4320)

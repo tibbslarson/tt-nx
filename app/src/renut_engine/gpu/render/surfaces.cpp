@@ -74,9 +74,15 @@ REXCVAR_DEFINE_INT32(tt_renut_msaa_small_targets, 0, "TT/Renderer",
                      "640x360 in Table Tennis), 2 = the 320x180 ones and smaller, 3 = all. Read at start")
     .range(0, 3)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(tt_renut_msaa_cap, 0, "TT/Renderer",
+// tt-nx (2026-12-03): 2x by default on the Switch (the owner's best settings since run28); the PC keeps the game's 4x.
+#if REX_PLATFORM_SWITCH
+constexpr int32_t kMsaaCapDefault = 2;
+#else
+constexpr int32_t kMsaaCapDefault = 0;
+#endif
+REXCVAR_DEFINE_INT32(tt_renut_msaa_cap, kMsaaCapDefault, "TT/Renderer",
                      "Renut's renderer: the most samples the game's own multisampled scene targets get: 0 = the "
-                     "game's own (4x, default), 2 = 2x, 1 = off (single-sample). Fewer samples cost less GPU time "
+                     "game's own (4x, the PC's default), 2 = 2x (the Switch's default), 1 = off (single-sample). Fewer samples cost less GPU time "
                      "and give rougher edges. Read at start")
     .range(0, 4)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);

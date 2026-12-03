@@ -875,8 +875,14 @@ void D3DDevice_RunCommandBuffer_hook(u32 device_va, u32 command_buffer,
 // void D3DDevice_Swap(D3DDevice *pDevice, D3DBaseTexture *pFrontBuffer,
 //     const D3DVIDEO_SCALER_PARAMETERS *pParameters) [0x82287590]
 
-// sa2-nx (2026-10-20): the SDK's core layout (system/xthread.cpp).
-REXCVAR_DEFINE_BOOL(tt_renut_core_layout, true, "TT/Renderer",
+// sa2-nx (2026-10-20): the SDK's core layout (system/xthread.cpp). tt-nx (2026-12-03): off by default on the Switch,
+// as in the owner's best settings (tt_thread_cores_auto places the busy threads instead); the PC is not affected.
+#if REX_PLATFORM_SWITCH
+constexpr bool kCoreLayoutDefault = false;
+#else
+constexpr bool kCoreLayoutDefault = true;
+#endif
+REXCVAR_DEFINE_BOOL(tt_renut_core_layout, kCoreLayoutDefault, "TT/Renderer",
                     "Renut's renderer on the Switch: at the first Swap the guest main thread (SA2's game and drawing "
                     "thread) is pinned to core 0 and every other guest thread gets cores 1-2 (the render thread is on "
                     "core 1), so no game thread time-slices with it. Off: every guest thread on any core, as before")
