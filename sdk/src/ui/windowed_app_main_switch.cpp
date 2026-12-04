@@ -25,6 +25,8 @@ extern "C" {
 // libnx runtime internals used for the exit below.
 extern u32 __nx_applet_exit_mode;
 NX_NORETURN void __libnx_exit(int rc);
+// tt-nx (2026-12-03): switch_memory_check.c, the start-up memory check.
+bool RexSwitchMemoryCheck(void);
 }
 
 namespace {
@@ -58,6 +60,10 @@ namespace {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+  // tt-nx (2026-12-03): with too little memory (started from the album), a message and a clean return to hbloader
+  // instead of std::bad_alloc and an abort a moment later. First, before anything large is allocated or any thread
+  // started, so returning from here is safe.
+  if (!RexSwitchMemoryCheck()) return EXIT_FAILURE;
   auto remaining = rex::cvar::Init(argc, argv);
   rex::cvar::ApplyEnvironment();
   rex::InitLoggingEarly();

@@ -18,7 +18,12 @@ to the TV.
 
 The recommendation for **both modes** is an overclock with [sys-clk](https://github.com/retronx-team/sys-clk), the
 GPU at your docked clock in handheld too. An overclock is unofficial, runs the console warmer and drains the battery
-faster in handheld: your choice, at your own risk. The game itself changes no clocks.
+faster in handheld: your choice, at your own risk. The game sets no clocks of its own; the one exception is when
+Reverse-NX makes it run docked in your hands, where it asks sys-clk for your profile's docked clocks
+(`sdk/src/ui/switch_sysclk.cpp`).
+
+Start it by holding R on a game you own (title takeover). Started from the album, it gets too little memory: it
+says so and exits.
 
 The settings that gave this speed are the Switch build's defaults (2x anti-aliasing for the scene instead of the
 game's 4x, the busy game threads placed on their own cores, native versions of the hottest cloth functions); a

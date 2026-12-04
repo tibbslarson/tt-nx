@@ -76,6 +76,8 @@ if(NOT TARGET rexglue_switch_startup)
         # sa2-nx (2026-11-05, from kameo-nx): the NRO's code on 2 MB blocks.
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_code_blocks.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_crash_hooks.c"
+        # tt-nx (2026-12-03): the start-up memory check (a message instead of a crash from the album).
+        "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_memory_check.c"
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_perf.cpp"
         # FPS and resolution for the console overlays (SaltyNX) and Reverse-NX reading.
         "${CMAKE_CURRENT_LIST_DIR}/../src/ui/switch_saltynx.cpp"
