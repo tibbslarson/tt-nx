@@ -15,6 +15,11 @@ to the TV.
 | Docked | overclocked with sys-clk | about 50-52 fps |
 | Handheld | stock | about 25 fps: too slow to play well |
 | Handheld | stock, drawn at 480 lines (test build) | about 30 fps |
+| Handheld | overclocked with sys-clk, plugged in | about 45-47 fps |
+| Handheld | overclocked with sys-clk, on battery (a lower GPU clock in that profile) | about 37 fps |
+
+Stability: about an hour of matches docked and handheld (December 2026), switching modes mid-match, without a
+crash.
 
 The recommendation for **both modes** is an overclock with [sys-clk](https://github.com/retronx-team/sys-clk), the
 GPU at your docked clock in handheld too. An overclock is unofficial, runs the console warmer and drains the battery
