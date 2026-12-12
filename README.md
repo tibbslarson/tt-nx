@@ -27,6 +27,9 @@ faster in handheld: your choice, at your own risk. The game sets no clocks of it
 Reverse-NX makes it run docked in your hands, where it asks sys-clk for your profile's docked clocks
 (`sdk/src/ui/switch_sysclk.cpp`).
 
+sys-clk keeps separate handheld profiles for **on battery** and **charging**: give both the same GPU clock. Some
+sys-clk versions also cap the GPU on battery unless higher clocks are allowed in their settings.
+
 Start it by holding R on a game you own (title takeover). Started from the album, it gets too little memory: it
 says so and exits.
 
