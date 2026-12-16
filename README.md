@@ -13,7 +13,8 @@ to the TV.
 [docs/building.md](docs/building.md) walks through it: the tools to install, unpacking your ISO, translating the
 game, building and playing the PC version once to collect its shaders, then building the Switch app and the SD card
 folder. Everything is built on your own computer from your own ISO; no built program or game file is shared.
-### Speed, and why an overclock is recommended
+
+## Speed, and why an overclock is recommended
 
 | Mode | Clocks | Speed in a match |
 |---|---|---|
@@ -60,7 +61,6 @@ on your computer.
 Not taken from the PC recomp: its launcher, installer, updater, frame pacer, photo mode, achievements UI, network
 play and the hash-checked edits of generated functions (`tools/native_edits.json`). See `docs/dev-notes.md`, "Known
 gaps".
-
 
 ## Licence
 
