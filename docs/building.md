@@ -17,7 +17,7 @@ clang, CMake and Ninja on this window's PATH. It prints nothing when it works.
 
 ```powershell
 cd C:\dev
-git clone https://github.com/4p8bm554wt-web/tt-nx
+git clone https://github.com/tibbslarson/tt-nx
 cd C:\dev\tt-nx
 python tools\fetch_thirdparty.py
 ```
