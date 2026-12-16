@@ -53,14 +53,14 @@ on your computer.
 | `app/src/` | tt-nx, after sa2-nx's `app/src/sa2_app.h` and the PC recomp's `src/main.cpp` | The application: paths, startup settings, XAM sign-in hooks |
 
 Not taken from the PC recomp: its launcher, installer, updater, frame pacer, photo mode, achievements UI, network
-play and the hash-checked edits of generated functions (`tools/native_edits.json`). See `docs/building.md`, "Known
+play and the hash-checked edits of generated functions (`tools/native_edits.json`). See `docs/dev-notes.md`, "Known
 gaps".
 
 ## Build
 
-[docs/building.md](docs/building.md): extract the ISO, build the code generator, translate, build and run on the PC,
-then section 8 for the Switch (devkitPro, the shaders for deko3d, the NRO with `-Lto`, the SD card). Everything is
-built on your own computer from your own ISO; no built program or game file is shared.
+[docs/building.md](docs/building.md) walks through it: the tools to install, unpacking your ISO, translating the
+game, building and playing the PC version once to collect its shaders, then building the Switch app and the SD card
+folder. Everything is built on your own computer from your own ISO; no built program or game file is shared.
 
 ## Licence
 

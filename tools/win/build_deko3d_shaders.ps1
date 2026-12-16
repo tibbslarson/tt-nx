@@ -5,7 +5,7 @@
 #   3. SPIR-V -> uam GLSL (tools/deko3d_shaders.py), banjo-nx's GLSL passes (tools/deko3d_glsl_opt.py --check);
 #   4. the GLSL package (tools/deko3d_shader_package.py) and Renut's shader cache for the Switch
 #      (tools/renut_switch_shader_cache.py), both in app\out\renut_switch.
-# Needs the PC build with TT_RENUT_RENDERER=ON (out\pc, docs/building.md 7f) and its shader capture (out\renut_shader_dump).
+# Needs the PC build with TT_RENUT_RENDERER=ON (out\pc, docs/building.md, step 6) and its shader capture (out\renut_shader_dump).
 # Everything it writes is made from your game: build folders only, never committed or shared.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_deko3d_shaders.ps1 [-RebuildTools]
@@ -27,7 +27,7 @@ if ($RebuildTools -or -not (Test-Path "$tools\uam-build\uam.exe") -or -not (Test
 }
 
 $recomp = Join-Path $root 'out\pc\xenos_recomp\build\XenosRecomp\XenosRecomp.exe'
-if (-not (Test-Path $recomp)) { throw "no $recomp : build the PC tree with -DTT_RENUT_RENDERER=ON first (docs/building.md, 7f)" }
+if (-not (Test-Path $recomp)) { throw "no $recomp : build the PC tree with -DTT_RENUT_RENDERER=ON first (docs/building.md, step 6)" }
 $spirv = Join-Path $root 'out\deko3d_shaders\spirv'
 if (Test-Path $spirv) { Remove-Item -Recurse -Force $spirv }
 New-Item -ItemType Directory -Force $spirv | Out-Null

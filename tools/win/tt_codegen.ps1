@@ -1,5 +1,5 @@
 # Translates Table Tennis (assets\game_root\default.xex) to C++ with the host code generator, then runs tt-nx's
-# post-codegen step. It builds nothing: build the generator first (docs\building.md, step 5a).
+# post-codegen step. It builds nothing: build the generator first (docs\building.md, step 3).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\tt_codegen.ps1
 #
@@ -19,9 +19,9 @@ if (-not $Rexglue) {
         -Include rexglue.exe, rexgluerd.exe -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
-if (-not $Rexglue -or -not (Test-Path $Rexglue)) { throw 'rexglue.exe not found; build it first (docs\building.md, step 5a)' }
+if (-not $Rexglue -or -not (Test-Path $Rexglue)) { throw 'rexglue.exe not found; build it first (docs\building.md, step 3)' }
 $xex = Join-Path $root 'assets\game_root\default.xex'
-if (-not (Test-Path $xex)) { throw "$xex not found; extract your ISO with tools\extract_iso.py first (docs\building.md, step 4)" }
+if (-not (Test-Path $xex)) { throw "$xex not found; extract your ISO with tools\extract_iso.py first (docs\building.md, step 2)" }
 
 New-Item -ItemType Directory -Force (Join-Path $root 'out') | Out-Null
 $log = Join-Path $root 'out\codegen.log'

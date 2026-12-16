@@ -1,45 +1,74 @@
-# Building tt-nx on Windows
+# Building tt-nx
 
-These are steps 4 and 5 of the plan: get your game into the repository folder, translate its code with this tree's
-code generator, build the PC program and check that it plays like the Table-Tennis-Rockstar-PC build you already have.
+This guide turns your own copy of the game into a Switch homebrew app. Everything runs on a Windows PC. Nothing from
+the game is in this repository, and nothing you build from it should be shared: the extracted files, the generated
+code, the shaders and the `.nro` all stay on your computer and your SD card.
 
-Run everything from **PowerShell**, one line at a time. Each new window starts somewhere else, so begin with:
+The first build takes a few hours, most of it the computer working on its own. You also play the PC version for a
+while in the middle, to collect the game's shaders.
+
+## What you need
+
+**The game**
+- An unmodified retail ISO of Rockstar Games presents Table Tennis for the Xbox 360 (title ID `545407DF`).
+
+**A Windows 10 or 11 PC (64-bit)**, with:
+
+| Tool | Notes |
+|---|---|
+| [Git for Windows](https://git-scm.com/download/win) | |
+| [Python 3](https://www.python.org/downloads/) | Tested with 3.12. Tick "Add python.exe to PATH" when installing |
+| [LLVM clang 20](https://github.com/llvm/llvm-project/releases) | Tested with 20.1.8. Unpack the Windows x64 build so that `C:\dev\_tools\llvm\bin\clang++.exe` exists (or set `$env:SA2_LLVM` to your folder) |
+| [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) | Choose "Desktop development with C++". It brings the Windows libraries, CMake and Ninja |
+| [devkitPro](https://devkitpro.org/wiki/Getting_Started) | The Switch homebrew toolchain. Install it to the default `C:\devkitPro`, then add the packages in step 7a |
+
+**A Switch** running [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere), with
+[sys-clk](https://github.com/retronx-team/sys-clk) (step 8) and any game you own to start homebrew through.
+
+## Before every session
+
+Each step runs in **PowerShell**, one line at a time. A new PowerShell window starts in another folder, so every time
+you open one, run these two lines first:
 
 ```powershell
 cd C:\dev\tt-nx
 . .\tools\win\env.ps1
 ```
 
-`env.ps1` finds clang at `C:\dev\_tools\llvm` (the folder next to the repository) and VS 2022 Build Tools, and puts
-clang, CMake and Ninja on this window's PATH. It prints nothing when it works.
+The first line moves into the repository. The second sets up clang, CMake, Ninja and the Visual Studio libraries for
+this window (it prints nothing when it works).
 
-## 0. Get the repository and the SDK's other parts (once)
+Many steps below use `tools\win\run.ps1`. It runs a command, saves everything it prints to the log file named first
+(for example `out\pc_build.log`) and shows the last 40 lines. If a step fails, that log says why.
+
+> If you have devkitPro installed, typing `git` in PowerShell may run devkitPro's copy, which reports every file as
+> changed. Use Git for Windows by its full path: `& "C:\Program Files\Git\cmd\git.exe" status`.
+
+## 1. Get the code (once)
 
 ```powershell
 cd C:\dev
 git clone https://github.com/tibbslarson/tt-nx
 cd C:\dev\tt-nx
 python tools\fetch_thirdparty.py
+python tools\fetch_dxc.py
 ```
 
-`fetch_thirdparty.py` downloads the parts of ReXGlue that are not stored in the repository, as it did for sa2-nx.
+`fetch_thirdparty.py` downloads the parts of the ReXGlue SDK that are not stored in this repository.
+`fetch_dxc.py` downloads Microsoft's shader compiler, which the renderer's build uses.
 
-## 4. Extract your ISO
+## 2. Unpack your game
 
 ```powershell
 python tools\extract_iso.py "D:\path\to\Table Tennis.iso"
 ```
 
-This reads your ISO (never changes it) and writes its files to `assets\game_root`. At the end it prints the
-`default.xex` header: the title ID should be `545407DF`. `assets\` is ignored by git, so the game never gets committed.
+This reads the ISO (it never changes it) and copies the game's files to `assets\game_root`. At the end it prints the
+title ID: it should be `545407DF`.
 
-## 5a. The code generator
+## 3. Build the code translator
 
-sa2-nx's `rexglue` and this tree's are the same code (the one tt-nx change in `sdk/` is not in the code generator).
-If you built it in sa2-nx, use that one and skip this. Otherwise build it here (10 to 30 minutes).
-`-march=x86-64-v2` is required: the SDK uses SSSE3 instructions, and without it clang stops in `memory.cpp` with
-"always_inline function '_mm_shuffle_epi8' requires target feature 'ssse3'" (sa2-nx's prompt names the flag; its
-`docs/building.md` command leaves it out).
+This builds `rexglue`, the tool that turns the Xbox 360 code into C++. It takes 10 to 30 minutes.
 
 ```powershell
 powershell -File tools\win\run.ps1 out\host_configure.log "cmake -S sdk -B out/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS=-march=x86-64-v2 -DCMAKE_CXX_FLAGS=-march=x86-64-v2"
@@ -48,193 +77,131 @@ powershell -File tools\win\run.ps1 out\host_configure.log "cmake -S sdk -B out/h
 powershell -File tools\win\run.ps1 out\host_build.log "cmake --build out/host --target rexglue"
 ```
 
-## 5b. Translate the game's code
+## 4. Translate the game
 
 ```powershell
 powershell -File tools\win\tt_codegen.ps1
 ```
 
-or, with sa2-nx's generator:
+This writes the game as C++ into `app\generated`, with its log in `out\codegen.log`. The last lines should say how
+many functions it wrote, then `tt_post_codegen: added 3 XAM hooks`.
 
-```powershell
-powershell -File tools\win\tt_codegen.ps1 -Rexglue C:\dev\sa2-nx\out\host\rexglue.exe
-```
+## 5. Build the PC version and collect the shaders
 
-(If `rexglue.exe` is in a subfolder, `dir C:\dev\sa2-nx\out\host\rexglue.exe -Recurse` shows its full path.)
-
-It writes the game as C++ into `app\generated` (ignored by git) and the log to `out\codegen.log`. The last lines
-should say how many functions it wrote and then `tt_post_codegen: added 3 XAM hooks`. Errors that name an address
-("target not in any function" and similar) are missed code: send the log.
-
-## 5c. Build the PC program
+The Switch build uses the shaders the game actually creates while it runs, so you play the PC version once with a
+build that saves them.
 
 ```powershell
 powershell -File tools\win\run.ps1 out\pc_configure.log "cmake --preset win-pc -S app"
 ```
 ```powershell
+powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_SHADER_CAPTURE=ON"
+```
+```powershell
 powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
 ```
 
-The first build compiles the whole game and takes a long time. The program is `out\pc\tabletennis.exe`, with its
-settings in `out\pc\tabletennis.toml`.
-
-## 5d. Run it
+The first build compiles the whole game and takes a long time. Then start it:
 
 ```powershell
 .\out\pc\tabletennis.exe
 ```
 
-It finds `assets\game_root` by itself. Compare with the PC recomp you already have: intro, menus, a full match.
-If it crashes, look for the log files next to the program (in `out\pc`, usually a `logs` folder) and send them.
+Play through the menus, a full match, training mode and a second venue if you can, then quit the game normally. The
+shaders are saved to `out\tt_shader_capture`. This version draws with an emulated GPU, so it may run slowly. That's
+expected.
 
-## 6. Find the game's Direct3D (first pass)
+## 6. Build the PC version with the new renderer
 
-Renut, the new renderer, plugs into about twenty of the game's Direct3D functions. The game has no names for them,
-so the first job is to find where its Direct3D sits and which functions to name first.
-
-```powershell
-python tools\tt_d3d_survey.py
-```
-
-It reads `default.xex`'s header and the generated code (nothing is changed) and writes `out\tt_d3d_survey.txt`:
-
-1. the Direct3D (D3D9) and XDK versions the game was built with;
-2. the functions that call the kernel's video functions (`Vd*`, which only Direct3D calls; `VdSwap`'s caller is
-   `D3DDevice_Swap`);
-3. the functions that touch GPU registers directly (the ring's `KickOff` is one);
-4. a first guess at Direct3D's address range, and the functions in it that the game calls (its API surface).
-
-The report holds addresses and counts only, no game code, so it can be shared. The guessed range can be changed with
-`--lo 0x82... --hi 0x82...`.
-
-## 6b. The census run (checks the Direct3D names)
+This build uses Renut, the renderer the Switch version uses, and prepares the shaders for it.
 
 ```powershell
-powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=ON"
+powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_SHADER_CAPTURE=OFF -DTT_RENUT_RENDERER=ON"
 ```
 ```powershell
 powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
 ```
-```powershell
-.\out\pc\tabletennis.exe
-```
-
-Only two files are added and the program is relinked, so this build is quick. Play through the menus and one match,
-then quit the game normally. `out\tt_d3d_census.csv` holds the counts (docs/tt-d3d-notes.md says what to look for).
-To go back to the normal build, run the first two lines again with `-DTT_D3D_CENSUS=OFF`.
-
-## 7a. The shader capture run (collects the game's shaders for Renut)
-
-```powershell
-powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=OFF -DTT_SHADER_CAPTURE=ON"
-```
-```powershell
-powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
-```
-```powershell
-.\out\pc\tabletennis.exe
-```
-
-Again only a relink. Play the menus, a match, training mode and a second venue if you can, then quit normally.
-Everything goes to `out\tt_shader_capture` (vs_/ps_ files are shaders, decl_ files vertex declarations,
-`capture.csv` the list). It is your game's data, so it stays out of the repository. To go back to the normal build,
-run the first two lines again with `-DTT_SHADER_CAPTURE=OFF`.
-
-## 7f. First light with Renut (the new renderer)
-
-Once, to get Microsoft's shader compiler (DXC) into the tree:
-
-```powershell
-python tools\fetch_dxc.py
-```
-
-Then the build with Renut in it (the capture build goes off: both hook the same functions):
-
-```powershell
-powershell -File tools\win\run.ps1 out\pc_configure.log "cmake -S app -B out/pc -DTT_D3D_CENSUS=OFF -DTT_SHADER_CAPTURE=OFF -DTT_RENUT_RENDERER=ON"
-```
-```powershell
-powershell -File tools\win\run.ps1 out\pc_build.log "cmake --build out/pc"
-```
-
-This build is long the first time: it builds the shader translator, translates the shaders from
-`out\tt_shader_capture` and compiles them. Then start the game with Renut chosen:
-
 ```powershell
 .\out\pc\tabletennis.exe --tt_renderer=renut
 ```
 
-Without `--tt_renderer=renut` the same program draws with the emulated GPU as before. If Renut's run crashes, hangs or
-draws nothing, quit it and send `out\pc_build.log` and the log from `out\pc` (the `logs` folder). Shaders the game
-uses that the capture run missed are saved next to the program and go into the next build.
+Play a match to check it draws correctly. Any shader the capture in step 5 missed is saved now, in
+`out\pc\shader_capture`. If that folder has files in it, run the build line again so they are included.
 
-## 8. The Nintendo Switch build
+## 7. Build the Switch version
 
-The console build always draws with Renut's renderer on deko3d and links no Vulkan driver. Everything below runs on the
-Windows PC, in PowerShell from `C:\dev\tt-nx` with `. .\tools\win\env.ps1` loaded. It needs the 7f build in `out\pc`
-(with `-DTT_RENUT_RENDERER=ON`).
+### 7a. devkitPro packages (once)
 
-### 8a. devkitPro packages (once)
-
-In devkitPro's MSYS2 (`C:\devkitPro\msys2\usr\bin\bash.exe -l`):
-
-```sh
-pacman -S --needed switch-dev deko3d switch-zlib switch-libzstd make zstd git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
-```
-
-`switch-dev` is the compiler and libnx; the MinGW clang, CMake and Ninja build the two PC tools of the shader chain
-(uam builds its command line tool only with MinGW). devkitPro's MSYS2 has no `[clang64]` repository by default: add
+Open devkitPro's MSYS2 terminal (`C:\devkitPro\msys2\usr\bin\bash.exe -l`). First add this to the end of
+`C:\devkitPro\msys2\etc\pacman.conf`:
 
 ```ini
 [clang64]
 Server = https://mirror.msys2.org/mingw/clang64/
 ```
 
-to `C:\devkitPro\msys2\etc\pacman.conf` and run `pacman -Sy` first.
+Then, in the MSYS2 terminal:
 
-### 8b. The game's shaders for deko3d
+```sh
+pacman -Sy
+pacman -S --needed switch-dev deko3d switch-zlib switch-libzstd make zstd git mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+```
+
+`switch-dev` and `deko3d` are the Switch compiler, libnx and the GPU library. The others build two PC tools for
+converting shaders. Close the MSYS2 terminal and go back to PowerShell.
+
+### 7b. Convert the shaders for the Switch
 
 ```powershell
 powershell -File tools\win\run.ps1 out\deko3d_shaders.log "powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_deko3d_shaders.ps1"
 ```
 
-The first run builds SPIRV-Cross and uam for the PC (`out\deko3d_tools`). Then it translates the shaders of
-`out\renut_shader_dump` to SPIR-V, to GLSL for the console's shader compiler, and packs them with Renut's shader cache
-into `app\out\renut_switch`. Run it again whenever the PC build gained shaders.
+The first run also builds the two converter tools. Run this again whenever step 6 picked up new shaders.
 
-### 8c. The NRO
+### 7c. Build the app
 
 ```powershell
-powershell -File tools\win\run.ps1 out\nx_build.log "powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_switch.ps1"
+powershell -File tools\win\run.ps1 out\nx_build.log "powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\build_switch.ps1 -Lto"
 ```
 ```powershell
 python tools\check_switch_build.py
 ```
 
-The NRO is `out\nx\tabletennis.nro`. `-Lto` builds with link-time optimisation (faster on the console, a much longer
-link); `-Reconfigure` configures `out\nx` again.
+`-Lto` (link-time optimisation) makes the final link much longer, but the game runs faster on the console. The
+check should finish without errors. The app is `out\nx\tabletennis.nro`.
 
-### 8d. The SD card
+### 7d. Package the SD card folder
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\win\package_switch.ps1 -IncludeGame
 ```
 
-Copy `out\nx\sdcard\switch\tt-nx` to `sdmc:/switch/tt-nx`. `docs/switch-testing.md` says how to start it.
+This makes `out\nx\sdcard\switch\tt-nx` (about 3.5 GB), with the app, its settings and your game files packed for
+the Switch.
 
-## Known gaps (on purpose, for now)
+## 8. Play on the Switch
 
-These come from Table-Tennis-Rockstar-PC and were left out of the skeleton. Each is a candidate fix if 5d shows the
-matching problem:
+1. Copy the folder `out\nx\sdcard\switch\tt-nx` to `switch\tt-nx` on your SD card.
+2. Set up sys-clk. Without an overclock the game runs at about 25 fps in handheld, which is too slow. The clocks
+   below gave about 50 fps docked and 45 fps in handheld. Make the profile for **the game you hold R on**, because
+   sys-clk sees that game's title ID, not this app's:
+   - docked: CPU 1785 MHz, GPU 921 MHz;
+   - handheld: the same GPU clock, in both the on-battery and the charging profiles.
 
-| Problem you might see | What the PC recomp does | Where |
-|---|---|---|
-| A crash on a call to address 0 or to an unknown function | Its generated pch skips such calls with a warning instead of crashing | `tools/native_edits.json`, the `tabletennis_pch.h` entry |
-| Xbox Live screens, waits or prompts | About a dozen edits of generated functions force the online flags off | `tools/native_edits.json`, the `sub_8…` entries |
-| Long intro movies | Skips them | `src/intro_skip.cpp` |
-| Wrong language | Its own `XGetLanguage` hook | `src/main.cpp` |
-| Uneven frame pacing | A DXGI frame pacer (Windows only, not needed on the Switch) | `src/frame_pacer.cpp` |
+   Overclocking is unofficial, runs the console warmer and drains the battery faster. It's your choice, at your own
+   risk.
+3. Start it from the homebrew menu **opened through a game**: hold R while you start any game you own. The album
+   gives homebrew too little memory: if you start it from there, it says so and exits.
+4. To play again after quitting, close the game you started it through (Home, then X) and hold R on a game again.
 
-The PC recomp makes its edits by exact byte offsets and checks a hash of each generated function first. sa2-nx's SDK
-fork does not generate byte-identical code, so those edits cannot be applied as they are; each one would be redone
-by pattern, the way `tools/tt_post_codegen.py` does the XAM hooks.
+The first start compiles some shaders in the background, so expect short hitches in the first minutes.
+
+## If something goes wrong
+
+- **A build step fails:** open the log named in that step's command (in `out\`). The error is usually near the end.
+- **A script says a file is missing:** an earlier step hasn't run, or failed. Go back to that step.
+- **The game crashes on the Switch:** the newest file in `sdmc:/switch/tt-nx/logs/` and the crash reports in
+  `sdmc:/atmosphere/crash_reports/` show what happened. Logs hold no game files, so they're fine to share when asking
+  for help.
+
+How the port was made, with the diagnostic builds used along the way, is in [dev-notes.md](dev-notes.md).

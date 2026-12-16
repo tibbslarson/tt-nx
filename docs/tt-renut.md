@@ -25,7 +25,7 @@ The keys sa2-nx named `sa2_renut_*`, `sa2_renderer` and `sa2_vsync_relaxed` are 
 
 | Step | What | State |
 |---|---|---|
-| 7a | Shader capture build (`-DTT_SHADER_CAPTURE=ON`, docs/building.md) | done: 94 vertex and 191 pixel shaders, 18 vertex declarations |
+| 7a | Shader capture build (`-DTT_SHADER_CAPTURE=ON`, docs/dev-notes.md) | done: 94 vertex and 191 pixel shaders, 18 vertex declarations |
 | 7b | Table Tennis's 2.0.2417 shader blobs as containers the translator reads | done: all 285 translate and compile (SPIR-V, Linux) |
 | 7c | Renut, plume, the translator and ImGui in the build, behind `TT_RENUT_RENDERER` | sources in; first PC build in 7f |
 | 7d | Renut's device and resource layouts from `tt_d3d_layout.h` | done in `d3d/d3d.h` and the renderer's reads |

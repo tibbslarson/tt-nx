@@ -1,5 +1,5 @@
 # Builds the Nintendo Switch NRO: out\nx\tabletennis.nro (devkitA64 GCC + libnx; Renut's renderer on deko3d, no Vulkan
-# driver). From sa2-nx's tools\win\build_switch.ps1. Needs, first (docs/building.md, section 8):
+# driver). From sa2-nx's tools\win\build_switch.ps1. Needs, first (docs/building.md, step 7):
 #   - the generated code (tools\win\tt_codegen.ps1 with the PC SDK): a cross build cannot run rexglue;
 #   - the PC build with TT_RENUT_RENDERER=ON (out\pc), then tools\win\build_deko3d_shaders.ps1 (the PC tools, the game
 #     shaders for deko3d and Renut's shader cache for the Switch, in app\out\renut_switch).
