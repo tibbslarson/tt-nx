@@ -4,7 +4,7 @@ A port of the Xbox 360 game **Rockstar Games presents Table Tennis** to the Nint
 the game's PowerPC code is translated to C++ with [ReXGlue](https://github.com/rexglue/rexglue-sdk), then built for
 the PC (to test) and for the Switch.
 
-Development: I have some fond memories of playing Table Tennis with my buddies back in the day. I have been interested in being in being able to play it and other Xbox360 (also PS2) games on the hardware I currently have. This project was heavily supported by AI (Claude), as I have limited coding experience. 
+Development: I have some fond memories of playing Table Tennis with my buddies back in the day. I have been interested in being in being able to play it and other Xbox360 (also PS2) games on the hardware I currently have. This project was heavily supported by AI (Claude), as I have limited coding experience. I have been using it as a learning project. 
 
 **Status: playable on the Switch** (December 2026). Matches, menus and sound work. Matches run at about 50-52 fps
 docked with an overclock (the GPU is the limit), with the picture the game draws on the Xbox 360: 1280x720, scaled
